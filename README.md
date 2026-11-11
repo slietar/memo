@@ -138,7 +138,7 @@ Caddy. Caddy gets and renews a Let's Encrypt certificate on its own:
 ```sh
 echo "MEMO_DOMAIN=memo.example.com" > .env
 docker compose up -d --build
-scripts/add-user.sh simon
+scripts/add-user.sh root@SERVER simon   # from your machine, over SSH
 ```
 
 The domain's DNS must point at the server, with ports 80 and 443 open. If
