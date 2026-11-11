@@ -1,0 +1,629 @@
+use axum::extract::{Path, Query, State};
+use axum::http::request::Parts;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::auth::{self, AuthUser};
+use crate::error::{AppError, AppResult};
+use crate::scheduler::{CardState, Previews, Rating};
+use crate::state::AppState;
+use crate::sync::{self, SyncReport};
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/auth/login", post(login))
+        .route("/auth/logout", post(logout))
+        .route("/me", get(me).patch(update_me))
+        .route("/repo", get(get_repo).put(put_repo))
+        .route("/repo/sync", post(sync_repo))
+        .route("/entries", get(list_entries))
+        .route("/entries/{id}", get(get_entry))
+        .route("/review/queue", get(review_queue))
+        .route("/review/sync", post(review_sync))
+        .route("/stats", get(stats))
+}
+
+// ---------------------------------------------------------------- auth
+
+#[derive(Deserialize)]
+struct LoginBody {
+    username: String,
+    password: String,
+}
+
+async fn login(
+    State(state): State<AppState>,
+    Json(body): Json<LoginBody>,
+) -> AppResult<Json<Value>> {
+    let row: Option<(i64, String)> =
+        sqlx::query_as("SELECT id, password_hash FROM users WHERE username = ?")
+            .bind(body.username.trim())
+            .fetch_optional(&state.db)
+            .await?;
+    match row {
+        Some((id, hash)) if auth::verify_password(&body.password, &hash) => {
+            let token = auth::create_session(&state.db, id).await?;
+            Ok(Json(json!({ "token": token })))
+        }
+        _ => Err(AppError::Unauthorized),
+    }
+}
+
+async fn logout(State(state): State<AppState>, parts: Parts) -> AppResult<Json<Value>> {
+    if let Some(token) = auth::bearer(&parts) {
+        auth::delete_session(&state.db, token).await?;
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn me(user: AuthUser) -> Json<Value> {
+    Json(json!({
+        "id": user.id,
+        "username": user.username,
+        "desired_retention": user.desired_retention,
+        "new_per_day": user.new_per_day,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UpdateMe {
+    desired_retention: Option<f64>,
+    new_per_day: Option<i64>,
+}
+
+async fn update_me(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<UpdateMe>,
+) -> AppResult<Json<Value>> {
+    if body
+        .desired_retention
+        .is_some_and(|r| !(0.7..=0.99).contains(&r))
+    {
+        return Err(AppError::BadRequest(
+            "desired_retention must be between 0.7 and 0.99".into(),
+        ));
+    }
+    if body.new_per_day.is_some_and(|n| !(0..=1000).contains(&n)) {
+        return Err(AppError::BadRequest(
+            "new_per_day must be between 0 and 1000".into(),
+        ));
+    }
+    sqlx::query(
+        "UPDATE users SET desired_retention = COALESCE(?, desired_retention), new_per_day = COALESCE(?, new_per_day) WHERE id = ?",
+    )
+    .bind(body.desired_retention)
+    .bind(body.new_per_day)
+    .bind(user.id)
+    .execute(&state.db)
+    .await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------------------------------------------------------------- repo
+
+#[derive(sqlx::FromRow)]
+struct RepoRow {
+    url: String,
+    branch: Option<String>,
+    access_token: Option<String>,
+    last_commit: Option<String>,
+    last_synced_at: Option<DateTime<Utc>>,
+    last_error: Option<String>,
+    last_warnings: String,
+}
+
+async fn get_repo(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
+    let row: Option<RepoRow> = sqlx::query_as("SELECT * FROM repos WHERE user_id = ?")
+        .bind(user.id)
+        .fetch_optional(&state.db)
+        .await?;
+    Ok(Json(match row {
+        None => Value::Null,
+        Some(r) => json!({
+            "url": r.url,
+            "branch": r.branch,
+            "has_token": r.access_token.is_some(),
+            "last_commit": r.last_commit,
+            "last_synced_at": r.last_synced_at,
+            "last_error": r.last_error,
+            "warnings": serde_json::from_str::<Value>(&r.last_warnings)?,
+        }),
+    }))
+}
+
+#[derive(Deserialize)]
+struct PutRepo {
+    url: String,
+    branch: Option<String>,
+    /// Omit to keep the current token, `null` to remove it.
+    #[serde(default, deserialize_with = "double_option")]
+    access_token: Option<Option<String>>,
+}
+
+fn double_option<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
+}
+
+async fn put_repo(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<PutRepo>,
+) -> AppResult<Json<Value>> {
+    let url = body.url.trim();
+    if url.is_empty() {
+        return Err(AppError::BadRequest("url is required".into()));
+    }
+    if url.contains('@') && url.starts_with("http") {
+        return Err(AppError::BadRequest(
+            "put the token in access_token, not in the URL".into(),
+        ));
+    }
+    let branch = body
+        .branch
+        .map(|b| b.trim().to_string())
+        .filter(|b| !b.is_empty());
+    let token_given = body.access_token.is_some();
+    let token = body
+        .access_token
+        .flatten()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+
+    sqlx::query(
+        r#"INSERT INTO repos (user_id, url, branch, access_token) VALUES (?, ?, ?, ?)
+           ON CONFLICT (user_id) DO UPDATE SET
+             url = excluded.url, branch = excluded.branch,
+             access_token = CASE WHEN ? THEN excluded.access_token ELSE repos.access_token END"#,
+    )
+    .bind(user.id)
+    .bind(url)
+    .bind(branch)
+    .bind(token)
+    .bind(token_given)
+    .execute(&state.db)
+    .await?;
+    get_repo(State(state), user).await
+}
+
+async fn sync_repo(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<SyncReport>> {
+    sync::sync_user(&state, user.id)
+        .await
+        .map(Json)
+        .map_err(|e| AppError::BadRequest(format!("sync failed: {e:#}")))
+}
+
+// ---------------------------------------------------------------- entries
+
+#[derive(sqlx::FromRow)]
+struct EntryRow {
+    id: String,
+    path: String,
+    kind: String,
+    title: String,
+    tags: String,
+    front_matter: String,
+    body: String,
+    prompt: Option<String>,
+    response: Option<String>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Serialize)]
+struct EntryDto {
+    id: String,
+    path: String,
+    kind: String,
+    title: String,
+    tags: Vec<String>,
+    front_matter: Value,
+    body: String,
+    prompt: Option<String>,
+    response: Option<String>,
+    updated_at: DateTime<Utc>,
+}
+
+impl TryFrom<EntryRow> for EntryDto {
+    type Error = AppError;
+    fn try_from(r: EntryRow) -> AppResult<Self> {
+        Ok(EntryDto {
+            id: r.id,
+            path: r.path,
+            kind: r.kind,
+            title: r.title,
+            tags: serde_json::from_str(&r.tags)?,
+            front_matter: serde_json::from_str(&r.front_matter)?,
+            body: r.body,
+            prompt: r.prompt,
+            response: r.response,
+            updated_at: r.updated_at,
+        })
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct StateRow {
+    stability: f64,
+    difficulty: f64,
+    stability_fast: f64,
+    due: DateTime<Utc>,
+    last_review: DateTime<Utc>,
+    first_review: DateTime<Utc>,
+    reps: i64,
+    lapses: i64,
+}
+
+impl From<StateRow> for CardState {
+    fn from(r: StateRow) -> Self {
+        CardState {
+            stability: r.stability as f32,
+            difficulty: r.difficulty as f32,
+            stability_fast: r.stability_fast as f32,
+            due: r.due,
+            last_review: r.last_review,
+            first_review: r.first_review,
+            reps: r.reps,
+            lapses: r.lapses,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct StateDto {
+    due: DateTime<Utc>,
+    last_review: DateTime<Utc>,
+    stability: f32,
+    difficulty: f32,
+    reps: i64,
+    lapses: i64,
+}
+
+impl From<&CardState> for StateDto {
+    fn from(s: &CardState) -> Self {
+        StateDto {
+            due: s.due,
+            last_review: s.last_review,
+            stability: s.stability,
+            difficulty: s.difficulty,
+            reps: s.reps,
+            lapses: s.lapses,
+        }
+    }
+}
+
+macro_rules! select_entry {
+    ($where:literal) => {
+        concat!(
+            "SELECT e.id, e.path, e.kind, e.title, e.tags, e.front_matter, e.body, e.prompt, e.response, e.updated_at ",
+            "FROM entries e WHERE ",
+            $where
+        )
+    };
+}
+
+async fn load_state(
+    state: &AppState,
+    user_id: i64,
+    entry_id: &str,
+) -> AppResult<Option<CardState>> {
+    let row: Option<StateRow> =
+        sqlx::query_as("SELECT * FROM review_state WHERE user_id = ? AND entry_id = ?")
+            .bind(user_id)
+            .bind(entry_id)
+            .fetch_optional(&state.db)
+            .await?;
+    Ok(row.map(Into::into))
+}
+
+#[derive(Deserialize)]
+struct ListQuery {
+    tag: Option<String>,
+    q: Option<String>,
+}
+
+async fn list_entries(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(query): Query<ListQuery>,
+) -> AppResult<Json<Value>> {
+    type Row = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<DateTime<Utc>>,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        r#"SELECT e.id, e.path, e.kind, e.title, e.tags, r.due
+           FROM entries e LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
+           WHERE e.user_id = ? AND e.deleted_at IS NULL
+             AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value = ?))
+             AND (? IS NULL OR e.title LIKE '%' || ? || '%' OR e.body LIKE '%' || ? || '%')
+           ORDER BY e.path"#,
+    )
+    .bind(user.id)
+    .bind(&query.tag)
+    .bind(&query.tag)
+    .bind(&query.q)
+    .bind(&query.q)
+    .bind(&query.q)
+    .fetch_all(&state.db)
+    .await?;
+
+    let items = rows
+        .into_iter()
+        .map(|(id, path, kind, title, tags, due)| {
+            Ok(json!({
+                "id": id, "path": path, "kind": kind, "title": title,
+                "tags": serde_json::from_str::<Value>(&tags)?, "due": due,
+            }))
+        })
+        .collect::<AppResult<Vec<_>>>()?;
+    Ok(Json(json!({ "entries": items })))
+}
+
+async fn get_entry(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let row: EntryRow = sqlx::query_as(select_entry!(
+        "e.user_id = ? AND e.id = ? AND e.deleted_at IS NULL"
+    ))
+    .bind(user.id)
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound(format!("no entry `{id}`")))?;
+    let card_state = load_state(&state, user.id, &id).await?;
+    Ok(Json(json!({
+        "entry": EntryDto::try_from(row)?,
+        "state": card_state.as_ref().map(StateDto::from),
+    })))
+}
+
+// ---------------------------------------------------------------- review
+
+#[derive(Deserialize)]
+struct QueueQuery {
+    /// Also include cards that fall due within this many hours, so the
+    /// client can keep reviewing offline. Default 24.
+    horizon_hours: Option<i64>,
+    /// Start of the user's local day, for the daily new-card limit.
+    /// Defaults to midnight UTC.
+    day_start: Option<DateTime<Utc>>,
+}
+
+#[derive(Serialize)]
+struct QueueItem {
+    entry: EntryDto,
+    state: Option<StateDto>,
+    previews: Previews,
+}
+
+async fn review_queue(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(query): Query<QueueQuery>,
+) -> AppResult<Json<Value>> {
+    let now = Utc::now();
+    let horizon = now + Duration::hours(query.horizon_hours.unwrap_or(24).clamp(0, 24 * 14));
+    let day_start = query.day_start.unwrap_or_else(|| {
+        now.date_naive()
+            .and_hms_opt(0, 0, 0)
+            .expect("midnight")
+            .and_utc()
+    });
+    let retention = user.desired_retention as f32;
+
+    let due_rows: Vec<(String,)> = sqlx::query_as(
+        r#"SELECT e.id FROM entries e
+           JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
+           WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0 AND r.due <= ?
+           ORDER BY r.due LIMIT 1000"#,
+    )
+    .bind(user.id)
+    .bind(horizon)
+    .fetch_all(&state.db)
+    .await?;
+
+    let introduced_today: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM review_state WHERE user_id = ? AND first_review >= ?",
+    )
+    .bind(user.id)
+    .bind(day_start)
+    .fetch_one(&state.db)
+    .await?;
+    let new_quota = (user.new_per_day - introduced_today).max(0);
+
+    let new_rows: Vec<(String,)> = sqlx::query_as(
+        r#"SELECT e.id FROM entries e
+           LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
+           WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0 AND r.entry_id IS NULL
+           ORDER BY e.path LIMIT ?"#,
+    )
+    .bind(user.id)
+    .bind(new_quota)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut items = Vec::new();
+    for (id,) in due_rows.iter().chain(new_rows.iter()) {
+        let row: EntryRow = sqlx::query_as(select_entry!("e.user_id = ? AND e.id = ?"))
+            .bind(user.id)
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?;
+        let card_state = load_state(&state, user.id, id).await?;
+        let at = card_state.as_ref().map(|s| s.due.max(now)).unwrap_or(now);
+        let previews = state
+            .scheduler
+            .previews(card_state.as_ref(), at, retention)?;
+        items.push(QueueItem {
+            entry: row.try_into()?,
+            state: card_state.as_ref().map(StateDto::from),
+            previews,
+        });
+    }
+
+    Ok(Json(json!({
+        "generated_at": now,
+        "horizon": horizon,
+        "new_remaining_today": new_quota - new_rows.len() as i64,
+        "items": items,
+    })))
+}
+
+#[derive(Deserialize)]
+struct ReviewIn {
+    /// Client-generated UUID; replays are ignored.
+    id: String,
+    entry_id: String,
+    rating: u8,
+    reviewed_at: DateTime<Utc>,
+}
+
+#[derive(Deserialize)]
+struct ReviewBatch {
+    reviews: Vec<ReviewIn>,
+}
+
+async fn review_sync(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(mut batch): Json<ReviewBatch>,
+) -> AppResult<Json<Value>> {
+    let now = Utc::now();
+    let retention = user.desired_retention as f32;
+    batch.reviews.sort_by_key(|r| r.reviewed_at);
+
+    let mut applied = Vec::new();
+    let mut duplicates = Vec::new();
+    let mut rejected = Vec::new();
+
+    let mut tx = state.db.begin().await?;
+    for r in batch.reviews {
+        let Some(rating) = Rating::from_u8(r.rating) else {
+            rejected.push(json!({ "id": r.id, "reason": "rating must be 1-4" }));
+            continue;
+        };
+        if uuid::Uuid::parse_str(&r.id).is_err() {
+            rejected.push(json!({ "id": r.id, "reason": "id must be a UUID" }));
+            continue;
+        }
+        // Don't trust client clocks from the future.
+        let reviewed_at = r.reviewed_at.min(now);
+
+        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM review_log WHERE id = ?")
+            .bind(&r.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if exists.is_some() {
+            duplicates.push(r.id);
+            continue;
+        }
+
+        let prev: Option<CardState> = sqlx::query_as::<_, StateRow>(
+            "SELECT * FROM review_state WHERE user_id = ? AND entry_id = ?",
+        )
+        .bind(user.id)
+        .bind(&r.entry_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .map(Into::into);
+
+        // A review older than the latest one already applied (e.g. a second
+        // device syncing late) is logged but does not rewind the schedule.
+        let stale = prev.as_ref().is_some_and(|p| reviewed_at < p.last_review);
+        let outcome = if stale {
+            None
+        } else {
+            Some(
+                state
+                    .scheduler
+                    .review(prev.as_ref(), rating, reviewed_at, retention)?,
+            )
+        };
+
+        sqlx::query(
+            r#"INSERT INTO review_log
+               (id, user_id, entry_id, rating, reviewed_at, received_at, elapsed_days, scheduled_days, applied)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
+        )
+        .bind(&r.id)
+        .bind(user.id)
+        .bind(&r.entry_id)
+        .bind(r.rating as i64)
+        .bind(reviewed_at)
+        .bind(now)
+        .bind(outcome.as_ref().map(|o| o.elapsed_days))
+        .bind(outcome.as_ref().map(|o| o.scheduled_days))
+        .bind(outcome.is_some())
+        .execute(&mut *tx)
+        .await?;
+
+        if let Some(o) = outcome {
+            let s = &o.state;
+            sqlx::query(
+                r#"INSERT INTO review_state
+                   (user_id, entry_id, stability, difficulty, stability_fast, due, last_review, first_review, reps, lapses)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT (user_id, entry_id) DO UPDATE SET
+                     stability = excluded.stability, difficulty = excluded.difficulty,
+                     stability_fast = excluded.stability_fast, due = excluded.due,
+                     last_review = excluded.last_review, reps = excluded.reps, lapses = excluded.lapses"#,
+            )
+            .bind(user.id)
+            .bind(&r.entry_id)
+            .bind(s.stability as f64)
+            .bind(s.difficulty as f64)
+            .bind(s.stability_fast as f64)
+            .bind(s.due)
+            .bind(s.last_review)
+            .bind(s.first_review)
+            .bind(s.reps)
+            .bind(s.lapses)
+            .execute(&mut *tx)
+            .await?;
+            applied.push(json!({ "id": r.id, "entry_id": r.entry_id, "due": s.due }));
+        } else {
+            applied.push(json!({ "id": r.id, "entry_id": r.entry_id, "stale": true }));
+        }
+    }
+    tx.commit().await?;
+
+    Ok(Json(
+        json!({ "applied": applied, "duplicates": duplicates, "rejected": rejected }),
+    ))
+}
+
+async fn stats(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
+    let now = Utc::now();
+    let (total, unseen, due_now): (i64, i64, i64) = sqlx::query_as(
+        r#"SELECT COUNT(*),
+                  COALESCE(SUM(r.entry_id IS NULL), 0),
+                  COALESCE(SUM(r.due <= ?), 0)
+           FROM entries e LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
+           WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0"#,
+    )
+    .bind(now)
+    .bind(user.id)
+    .fetch_one(&state.db)
+    .await?;
+    let reviews_24h: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM review_log WHERE user_id = ? AND reviewed_at >= ?",
+    )
+    .bind(user.id)
+    .bind(now - Duration::hours(24))
+    .fetch_one(&state.db)
+    .await?;
+    Ok(Json(json!({
+        "total": total, "unseen": unseen, "due_now": due_now, "reviews_24h": reviews_24h,
+    })))
+}

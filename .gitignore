@@ -1,0 +1,8 @@
+/backend/target
+/backend/data
+/data
+node_modules
+/frontend/dist
+/frontend/dev-dist
+.DS_Store
+*.sqlite3*
