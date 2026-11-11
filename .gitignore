@@ -6,3 +6,4 @@ node_modules
 /frontend/dev-dist
 .DS_Store
 *.sqlite3*
+.env
