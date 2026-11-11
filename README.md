@@ -160,6 +160,25 @@ docker save memo:latest | gzip | ssh you@server 'gunzip | docker load'
 ssh you@server 'cd memo && docker compose up -d'
 ```
 
+### Deploy scripts
+
+`scripts/` automates the above from your own machine, over SSH. All three read
+the same environment variables (handy in a `.envrc`):
+
+| Variable | |
+|---|---|
+| `MEMO_HOST` | SSH host of the server, e.g. `root@memo.example.com` |
+| `MEMO_REMOTE_DIR` | checkout on the server (default `memo`, i.e. `~/memo`) |
+| `MEMO_DOMAIN` | public domain, for `setup.sh` |
+| `MEMO_PLATFORM` | image platform for `update.sh` (default `linux/amd64`) |
+
+- `scripts/setup.sh`: first-time setup. Installs Docker, clones this repo
+  (if the server can't read it, it prints a deploy key to add and exits),
+  writes `.env`, then runs `update.sh`.
+- `scripts/update.sh`: builds the image locally, copies it over, `git pull`s
+  and restarts. The server never compiles anything.
+- `scripts/add-user.sh <username>`: creates a user.
+
 ## API
 
 All routes are under `/api` and, except login, need `Authorization: Bearer <token>`.
