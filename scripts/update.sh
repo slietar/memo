@@ -30,7 +30,8 @@ echo "==> Copying the image to $host"
 docker save memo:latest | gzip | ssh "$host" 'gunzip | docker load'
 
 echo "==> Restarting on $host"
-ssh "$host" "sh -s -- $(q "$dir")" <<'REMOTE'
+# -A forwards your SSH agent, so git pull uses your GitHub key.
+ssh -A "$host" "sh -s -- $(q "$dir")" <<'REMOTE'
 set -eu
 cd "$1"
 git pull --ff-only

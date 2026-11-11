@@ -30,9 +30,10 @@ cd "$(dirname "$0")/.."
 repo="${MEMO_REPO:-$(git remote get-url origin)}"
 
 echo "==> Preparing $host"
-# Exit code 3 means the server can't clone yet (deploy key needed).
+# -A forwards your SSH agent, so the clone uses your GitHub key. Exit code 3
+# means the server still can't clone (deploy key needed).
 set +e
-ssh "$host" "sh -s -- $(q "$dir") $(q "$repo") $(q "$domain")" <<'REMOTE'
+ssh -A "$host" "sh -s -- $(q "$dir") $(q "$repo") $(q "$domain")" <<'REMOTE'
 set -eu
 dir="$1"; repo="$2"; domain="$3"
 
