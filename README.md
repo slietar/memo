@@ -46,7 +46,7 @@ Canberra.
 - Files without front matter or without an `id` are skipped and listed as
   warnings in Settings (a plain `README.md` is ignored silently).
 
-See [`examples/content`](examples/content) for a working sample.
+See [`examples`](examples) for a working sample.
 
 ## Defaults chosen for the open questions
 
@@ -71,6 +71,8 @@ See [`examples/content`](examples/content) for a working sample.
 ## Development
 
 Requirements: Rust (stable), Node 22+.
+
+The sample entries in `examples/` are a Git submodule ([slietar/memo-data](https://github.com/slietar/memo-data)): clone with `git clone --recurse-submodules`, or run `git submodule update --init` in an existing checkout.
 
 ```sh
 # Backend (http://127.0.0.1:3000)
