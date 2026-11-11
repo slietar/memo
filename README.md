@@ -120,6 +120,29 @@ Configuration (flags or env vars):
 User management is from the CLI: `memo-server user add|passwd|list`, and
 `memo-server sync <user>` to sync one repo by hand.
 
+## Docker
+
+The `Dockerfile` builds one image with the server, the built PWA and an
+`ssh` client, for `linux/amd64` and `linux/arm64` (Rust is cross-compiled,
+so building the arm64 image on an x86 machine doesn't need emulation):
+
+```sh
+docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/you/memo:latest --push .
+# or just for the machine you're on:
+docker build -t memo .
+```
+
+Run it with the data directory on a volume (see `compose.yaml`):
+
+```sh
+docker run -d --name memo -p 127.0.0.1:3000:3000 -v memo-data:/data memo
+docker exec -it memo memo-server user add simon
+```
+
+It runs as an unprivileged user and listens on port 3000; put HTTPS in front
+of it. Everything that needs to persist (SQLite DB, repo mirrors, deploy keys,
+known_hosts) is under `/data`.
+
 ## API
 
 All routes are under `/api` and, except login, need `Authorization: Bearer <token>`.

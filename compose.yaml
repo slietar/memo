@@ -1,0 +1,16 @@
+# Minimal deployment. Put a TLS-terminating proxy (Caddy, Traefik, Tailscale
+# Serve, ...) in front: service workers need HTTPS.
+services:
+  memo:
+    build: .
+    # image: ghcr.io/you/memo:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - memo-data:/data
+    environment:
+      MEMO_SYNC_INTERVAL_MINUTES: "30"
+
+volumes:
+  memo-data:
