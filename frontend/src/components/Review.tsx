@@ -129,7 +129,7 @@ export function Review({ syncing }: { syncing: boolean }) {
       <div className="actions">
         {!revealed ? (
           <button className="primary wide" onClick={() => setRevealed(true)}>
-            Show {isCard ? 'answer' : 'note'}
+            Show {isCard ? 'answer' : 'note'} <kbd>Space</kbd>
           </button>
         ) : (
           <div className="ratings">
@@ -139,7 +139,9 @@ export function Review({ syncing }: { syncing: boolean }) {
                 className={`rating rating-${key}`}
                 onClick={() => void rate(rating)}
               >
-                <span>{label}</span>
+                <span>
+                  {label} <kbd>{rating}</kbd>
+                </span>
                 {previews && <small>{formatInterval(previews[key])}</small>}
               </button>
             ))}

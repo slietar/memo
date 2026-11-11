@@ -21,6 +21,8 @@ pub fn router() -> Router<AppState> {
         .route("/repo", get(get_repo).put(put_repo))
         .route("/repo/sync", post(sync_repo))
         .route("/repo/ssh-key", post(generate_ssh_key))
+        .route("/collections", get(list_collections))
+        .route("/collections/{name}", axum::routing::put(set_collection))
         .route("/entries", get(list_entries))
         .route("/entries/{id}", get(get_entry))
         .route("/review/queue", get(review_queue))
@@ -365,6 +367,7 @@ async fn load_state(
 #[derive(Deserialize)]
 struct ListQuery {
     tag: Option<String>,
+    collection: Option<String>,
     q: Option<String>,
 }
 
@@ -373,23 +376,32 @@ async fn list_entries(
     user: AuthUser,
     Query(query): Query<ListQuery>,
 ) -> AppResult<Json<Value>> {
-    type Row = (
-        String,
-        String,
-        String,
-        String,
-        String,
-        Option<DateTime<Utc>>,
-    );
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: String,
+        path: String,
+        kind: String,
+        title: String,
+        tags: String,
+        collection: Option<String>,
+        enabled: bool,
+        due: Option<DateTime<Utc>>,
+    }
     let rows: Vec<Row> = sqlx::query_as(
-        r#"SELECT e.id, e.path, e.kind, e.title, e.tags, r.due
-           FROM entries e LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
+        r#"SELECT e.id, e.path, e.kind, e.title, e.tags, e.collection, r.due,
+                  (d.name IS NULL) AS enabled
+           FROM entries e
+           LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
+           LEFT JOIN disabled_collections d ON d.user_id = e.user_id AND d.name = e.collection
            WHERE e.user_id = ? AND e.deleted_at IS NULL
+             AND (? IS NULL OR e.collection = ?)
              AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value = ?))
              AND (? IS NULL OR e.title LIKE '%' || ? || '%' OR e.body LIKE '%' || ? || '%')
            ORDER BY e.path"#,
     )
     .bind(user.id)
+    .bind(&query.collection)
+    .bind(&query.collection)
     .bind(&query.tag)
     .bind(&query.tag)
     .bind(&query.q)
@@ -400,10 +412,11 @@ async fn list_entries(
 
     let items = rows
         .into_iter()
-        .map(|(id, path, kind, title, tags, due)| {
+        .map(|r| {
             Ok(json!({
-                "id": id, "path": path, "kind": kind, "title": title,
-                "tags": serde_json::from_str::<Value>(&tags)?, "due": due,
+                "id": r.id, "path": r.path, "kind": r.kind, "title": r.title,
+                "tags": serde_json::from_str::<Value>(&r.tags)?, "due": r.due,
+                "collection": r.collection, "enabled": r.enabled,
             }))
         })
         .collect::<AppResult<Vec<_>>>()?;
@@ -428,6 +441,67 @@ async fn get_entry(
         "entry": EntryDto::try_from(row)?,
         "state": card_state.as_ref().map(StateDto::from),
     })))
+}
+
+// ---------------------------------------------------------------- collections
+
+#[derive(Serialize, sqlx::FromRow)]
+struct CollectionDto {
+    name: String,
+    enabled: bool,
+    entries: i64,
+    /// Never-reviewed entries.
+    unseen: i64,
+    due_now: i64,
+}
+
+async fn list_collections(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
+    let collections: Vec<CollectionDto> = sqlx::query_as(
+        r#"SELECT e.collection AS name,
+                  (d.name IS NULL) AS enabled,
+                  COUNT(*) AS entries,
+                  COALESCE(SUM(r.entry_id IS NULL), 0) AS unseen,
+                  COALESCE(SUM(r.due <= ?), 0) AS due_now
+           FROM entries e
+           LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
+           LEFT JOIN disabled_collections d ON d.user_id = e.user_id AND d.name = e.collection
+           WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0
+             AND e.collection IS NOT NULL
+           GROUP BY e.collection
+           ORDER BY e.collection"#,
+    )
+    .bind(Utc::now())
+    .bind(user.id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(json!({ "collections": collections })))
+}
+
+#[derive(Deserialize)]
+struct SetCollection {
+    enabled: bool,
+}
+
+async fn set_collection(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(name): Path<String>,
+    Json(body): Json<SetCollection>,
+) -> AppResult<Json<Value>> {
+    if body.enabled {
+        sqlx::query("DELETE FROM disabled_collections WHERE user_id = ? AND name = ?")
+            .bind(user.id)
+            .bind(&name)
+            .execute(&state.db)
+            .await?;
+    } else {
+        sqlx::query("INSERT OR IGNORE INTO disabled_collections (user_id, name) VALUES (?, ?)")
+            .bind(user.id)
+            .bind(&name)
+            .execute(&state.db)
+            .await?;
+    }
+    Ok(Json(json!({ "name": name, "enabled": body.enabled })))
 }
 
 // ---------------------------------------------------------------- review
@@ -467,7 +541,9 @@ async fn review_queue(
     let due_rows: Vec<(String,)> = sqlx::query_as(
         r#"SELECT e.id FROM entries e
            JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
-           WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0 AND r.due <= ?
+           WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0
+             AND (e.collection IS NULL OR e.collection NOT IN
+                  (SELECT name FROM disabled_collections d WHERE d.user_id = e.user_id)) AND r.due <= ?
            ORDER BY r.due LIMIT 1000"#,
     )
     .bind(user.id)
@@ -487,7 +563,9 @@ async fn review_queue(
     let new_rows: Vec<(String,)> = sqlx::query_as(
         r#"SELECT e.id FROM entries e
            LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
-           WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0 AND r.entry_id IS NULL
+           WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0
+             AND (e.collection IS NULL OR e.collection NOT IN
+                  (SELECT name FROM disabled_collections d WHERE d.user_id = e.user_id)) AND r.entry_id IS NULL
            ORDER BY e.path LIMIT ?"#,
     )
     .bind(user.id)
@@ -652,7 +730,9 @@ async fn stats(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<
                   COALESCE(SUM(r.entry_id IS NULL), 0),
                   COALESCE(SUM(r.due <= ?), 0)
            FROM entries e LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
-           WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0"#,
+           WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0
+             AND (e.collection IS NULL OR e.collection NOT IN
+                  (SELECT name FROM disabled_collections d WHERE d.user_id = e.user_id))"#,
     )
     .bind(now)
     .bind(user.id)

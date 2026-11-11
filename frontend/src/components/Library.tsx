@@ -1,67 +1,130 @@
-import { useEffect, useState } from 'react';
-import { api, type Entry, type EntrySummary } from '../api';
+import { useCallback, useEffect, useState } from 'react';
+import { api, type Collection, type Entry, type EntrySummary } from '../api';
+import { syncNow } from '../sync';
 import { Markdown } from './Markdown';
 
 export function Library() {
   const [query, setQuery] = useState('');
   const [entries, setEntries] = useState<EntrySummary[] | null>(null);
+  const [collections, setCollections] = useState<Collection[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<Entry | null>(null);
 
-  useEffect(() => {
-    const t = setTimeout(() => {
-      api
-        .entries({ q: query.trim() || undefined })
-        .then((r) => {
-          setEntries(r.entries);
-          setError(null);
-        })
-        .catch(() => setError('The library needs a connection.'));
-    }, 200);
-    return () => clearTimeout(t);
-  }, [query]);
+  const loadEntries = useCallback(async (q: string) => {
+    try {
+      const r = await api.entries({ q: q.trim() || undefined });
+      setEntries(r.entries);
+      setError(null);
+    } catch {
+      setError('The library needs a connection.');
+    }
+  }, []);
 
-  if (open) {
-    return (
-      <div className="library-entry">
-        <button className="link" onClick={() => setOpen(null)}>
-          ← Back
-        </button>
-        <p className="muted small">{open.path}</p>
-        {open.kind === 'card' ? (
-          <>
-            <Markdown>{open.prompt ?? ''}</Markdown>
-            <hr className="divider" />
-            <Markdown>{open.response ?? ''}</Markdown>
-          </>
-        ) : (
-          <Markdown>{open.body}</Markdown>
-        )}
-      </div>
-    );
+  useEffect(() => {
+    api
+      .collections()
+      .then((r) => setCollections(r.collections))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const t = setTimeout(() => void loadEntries(query), 200);
+    return () => clearTimeout(t);
+  }, [query, loadEntries]);
+
+  async function toggle(c: Collection) {
+    const enabled = !c.enabled;
+    setCollections((cs) => cs.map((x) => (x.name === c.name ? { ...x, enabled } : x)));
+    try {
+      await api.setCollection(c.name, enabled);
+      await loadEntries(query);
+      // Refresh the offline review queue to match.
+      void syncNow();
+    } catch {
+      setCollections((cs) => cs.map((x) => (x.name === c.name ? { ...x, enabled: !enabled } : x)));
+      setError('Changing collections needs a connection.');
+    }
   }
 
   return (
-    <div className="library">
-      <input
-        type="search"
-        placeholder="Search entries"
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-      />
-      {error && <p className="muted">{error}</p>}
-      <ul className="entry-list">
-        {entries?.map((e) => (
-          <li key={e.id} onClick={() => api.entry(e.id).then((r) => setOpen(r.entry))}>
-            <div className="entry-title">{e.title}</div>
-            <div className="muted small">
-              {e.kind} · {e.due ? `due ${new Date(e.due).toLocaleDateString()}` : 'new'}
-              {e.tags.length > 0 && ` · ${e.tags.map((t) => `#${t}`).join(' ')}`}
-            </div>
-          </li>
-        ))}
-      </ul>
-      {entries?.length === 0 && <p className="muted">No entries. Connect a repo in Settings.</p>}
+    <div className={`library ${open ? 'has-open' : ''}`}>
+      <div className="library-list">
+        {collections.length > 0 && (
+          <section className="collections">
+            <h2>Collections</h2>
+            <ul>
+              {collections.map((c) => (
+                <li key={c.name}>
+                  <label className="switch-row">
+                    <span>
+                      <span className="collection-name">{c.name}</span>
+                      <span className="muted small">
+                        {' '}
+                        {c.entries} {c.entries === 1 ? 'entry' : 'entries'}
+                        {c.enabled && c.due_now > 0 && ` · ${c.due_now} due`}
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      className="switch"
+                      checked={c.enabled}
+                      onChange={() => void toggle(c)}
+                    />
+                  </label>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        <input
+          type="search"
+          placeholder="Search entries"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        {error && <p className="muted">{error}</p>}
+        <ul className="entry-list">
+          {entries?.map((e) => (
+            <li
+              key={e.id}
+              className={`${e.enabled ? '' : 'disabled'} ${open?.id === e.id ? 'selected' : ''}`}
+              onClick={() => api.entry(e.id).then((r) => setOpen(r.entry))}
+            >
+              <div className="entry-title">{e.title}</div>
+              <div className="muted small">
+                {e.collection && `${e.collection} · `}
+                {e.kind} · {e.due ? `due ${new Date(e.due).toLocaleDateString()}` : 'new'}
+                {e.tags.length > 0 && ` · ${e.tags.map((t) => `#${t}`).join(' ')}`}
+              </div>
+            </li>
+          ))}
+        </ul>
+        {entries?.length === 0 && <p className="muted">No entries. Connect a repo in Settings.</p>}
+      </div>
+
+      <div className="library-detail">
+        {open ? (
+          <div className="library-entry">
+            <button className="link back" onClick={() => setOpen(null)}>
+              ← Back
+            </button>
+            <p className="muted small">{open.path}</p>
+            {open.kind === 'card' ? (
+              <>
+                <Markdown>{open.prompt ?? ''}</Markdown>
+                <hr className="divider" />
+                <Markdown>{open.response ?? ''}</Markdown>
+              </>
+            ) : (
+              <Markdown>{open.body}</Markdown>
+            )}
+          </div>
+        ) : (
+          <div className="library-placeholder muted">Select an entry to read it.</div>
+        )}
+      </div>
     </div>
   );
 }

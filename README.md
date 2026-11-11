@@ -43,6 +43,10 @@ Canberra.
 - Anything else is a **note**: review shows its title, then reveals the full
   rendered Markdown (GFM: tables, code, task lists).
 - `suspended: true` keeps an entry out of reviews.
+- Each top-level folder of the repo is a **collection**. Collections can be
+  switched off in Library (they're on by default, including new ones) to
+  keep their entries out of reviews. Files at the repo root are always
+  included.
 - Files without front matter or without an `id` are skipped and listed as
   warnings in Settings (a plain `README.md` is ignored silently).
 
@@ -128,7 +132,9 @@ All routes are under `/api` and, except login, need `Authorization: Bearer <toke
 | GET / PUT | `/repo` | `{url, branch?, access_token?, ssh_private_key?}`; omit a secret to keep it, `null` removes it |
 | POST | `/repo/ssh-key` | generate a new Ed25519 deploy key; returns the repo with `ssh_public_key` |
 | POST | `/repo/sync` | fetch and re-import now |
-| GET | `/entries?q=&tag=` | list |
+| GET | `/collections` | top-level folders with counts and `enabled` |
+| PUT | `/collections/{name}` | `{enabled}` |
+| GET | `/entries?q=&tag=&collection=` | list |
 | GET | `/entries/{id}` | one entry and its review state |
 | GET | `/review/queue?horizon_hours=24&day_start=` | due and new items, each with interval previews |
 | POST | `/review/sync` | `{reviews: [{id, entry_id, rating 1-4, reviewed_at}]}` |

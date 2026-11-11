@@ -152,13 +152,14 @@ async fn apply_snapshot(
         sqlx::query(
             r#"INSERT INTO entries
                 (user_id, id, path, kind, title, tags, front_matter, body, prompt, response,
-                 suspended, content_hash, updated_at, deleted_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                 suspended, content_hash, updated_at, collection, deleted_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
                ON CONFLICT (user_id, id) DO UPDATE SET
                  path = excluded.path, kind = excluded.kind, title = excluded.title,
                  tags = excluded.tags, front_matter = excluded.front_matter,
                  body = excluded.body, prompt = excluded.prompt, response = excluded.response,
-                 suspended = excluded.suspended, deleted_at = NULL,
+                 suspended = excluded.suspended, collection = excluded.collection,
+                 deleted_at = NULL,
                  updated_at = CASE WHEN entries.content_hash = excluded.content_hash
                                    THEN entries.updated_at ELSE excluded.updated_at END,
                  content_hash = excluded.content_hash"#,
@@ -176,6 +177,7 @@ async fn apply_snapshot(
         .bind(e.suspended)
         .bind(&e.content_hash)
         .bind(now)
+        .bind(collection_of(path))
         .execute(&mut *tx)
         .await?;
     }
@@ -199,6 +201,11 @@ async fn apply_snapshot(
         removed: (removed_before - previously_live).max(0) as u64,
         warnings,
     })
+}
+
+/// The top-level directory an entry lives in, if any.
+pub fn collection_of(path: &str) -> Option<&str> {
+    path.split_once('/').map(|(dir, _)| dir)
 }
 
 fn is_readme(path: &str) -> bool {
@@ -231,4 +238,16 @@ pub fn spawn_periodic(state: AppState, every: std::time::Duration) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collection_of;
+
+    #[test]
+    fn collections_are_top_level_directories() {
+        assert_eq!(collection_of("geography/canberra.md"), Some("geography"));
+        assert_eq!(collection_of("rust/deep/nested.md"), Some("rust"));
+        assert_eq!(collection_of("loose.md"), None);
+    }
 }

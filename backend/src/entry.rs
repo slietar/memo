@@ -211,6 +211,9 @@ fn first_line(text: &str) -> String {
         .unwrap_or("")
         .trim();
     let line = line.trim_start_matches('#').trim();
+    // Titles are shown as plain text; drop inline emphasis and code marks.
+    let line = line.replace("**", "").replace("__", "").replace('`', "");
+    let line = line.as_str();
     if line.chars().count() > 80 {
         let cut: String = line.chars().take(77).collect();
         format!("{cut}…")
@@ -244,7 +247,7 @@ mod tests {
         assert_eq!(e.tags, vec!["geo", "oceania"]);
         assert_eq!(e.prompt.as_deref(), Some("Capital of **Australia**?"));
         assert_eq!(e.response.as_deref(), Some("Canberra."));
-        assert_eq!(e.title, "Capital of **Australia**?");
+        assert_eq!(e.title, "Capital of Australia?");
     }
 
     #[test]

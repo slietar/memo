@@ -62,6 +62,13 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         <span className="brand">Memo</span>
+        <nav className="tabbar">
+          {(['review', 'library', 'settings'] as Tab[]).map((t) => (
+            <button key={t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>
+              {t[0].toUpperCase() + t.slice(1)}
+            </button>
+          ))}
+        </nav>
         {status && (
           <button className="sync-pill" onClick={() => void syncNow()} title="Sync now">
             {status.syncing
@@ -84,14 +91,6 @@ export default function App() {
           <Settings me={me} status={status} onLogout={() => void signOut()} />
         )}
       </main>
-
-      <nav className="tabbar">
-        {(['review', 'library', 'settings'] as Tab[]).map((t) => (
-          <button key={t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>
-            {t[0].toUpperCase() + t.slice(1)}
-          </button>
-        ))}
-      </nav>
     </div>
   );
 }

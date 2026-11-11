@@ -93,6 +93,18 @@ export interface EntrySummary {
   title: string;
   tags: string[];
   due: string | null;
+  /** Top-level folder, or null for files at the repo root. */
+  collection: string | null;
+  /** False when the entry's collection is turned off. */
+  enabled: boolean;
+}
+
+export interface Collection {
+  name: string;
+  enabled: boolean;
+  entries: number;
+  unseen: number;
+  due_now: number;
 }
 
 export interface Stats {
@@ -161,7 +173,10 @@ export const api = {
   }) => request<Repo>('PUT', '/repo', body),
   generateSshKey: () => request<Repo>('POST', '/repo/ssh-key'),
   syncRepo: () => request<SyncReport>('POST', '/repo/sync'),
-  entries: (params: { tag?: string; q?: string } = {}) => {
+  collections: () => request<{ collections: Collection[] }>('GET', '/collections'),
+  setCollection: (name: string, enabled: boolean) =>
+    request<Collection>('PUT', `/collections/${encodeURIComponent(name)}`, { enabled }),
+  entries: (params: { tag?: string; q?: string; collection?: string } = {}) => {
     const qs = new URLSearchParams(
       Object.entries(params).filter(([, v]) => v) as [string, string][],
     );
