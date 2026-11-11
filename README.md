@@ -150,6 +150,16 @@ Memo runs as an unprivileged user. Everything that needs to persist (SQLite
 DB, repo mirrors, deploy keys, known_hosts) is in the `memo-data` volume.
 To update, pull or copy the new code and run `docker compose up -d --build`.
 
+Compiling needs well over 1 GB of RAM. On a small server, build the image on
+your own machine and copy it over instead (`--platform` must match the
+server; most VPSs are `linux/amd64`):
+
+```sh
+docker buildx build --platform linux/amd64 -t memo:latest --load .
+docker save memo:latest | gzip | ssh you@server 'gunzip | docker load'
+ssh you@server 'cd memo && docker compose up -d'
+```
+
 ## API
 
 All routes are under `/api` and, except login, need `Authorization: Bearer <token>`.

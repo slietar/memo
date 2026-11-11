@@ -9,6 +9,9 @@
 # reachable from the internet.
 services:
   memo:
+    # Built here with `--build`, or built elsewhere and loaded with
+    # `docker load` under this name (see README).
+    image: memo:latest
     build: .
     restart: unless-stopped
     volumes:
