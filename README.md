@@ -53,11 +53,20 @@ See [`examples/content`](examples/content) for a working sample.
 - **Read-only.** Memo fetches; it never commits or pushes. Each user's repo is
   mirrored as a bare repo under `data/repos/<user>.git` and files are read
   straight from the object database (no working tree).
-- **Private repos use an HTTPS access token**, entered in Settings and sent as
-  the password for user `x-access-token`. On GitHub, use a fine-grained token
-  with *Contents: read-only* on that one repo. Tokens are stored in plaintext
-  in SQLite, so protect the data directory. SSH deploy keys are not supported
-  yet.
+- **Private repos** can use either:
+  - **An SSH deploy key** (recommended for GitHub). Use an SSH URL such as
+    `git@github.com:you/notes.git`. In Settings, either press *Generate a new
+    key* and add the public key shown to the repo under *Settings → Deploy
+    keys* (leave write access off), or paste an existing unencrypted OpenSSH
+    private key. Fetching shells out to the `ssh` client, which must be
+    installed on the server. Memo keeps its own `data/ssh/known_hosts` and
+    trusts a host's key the first time it connects.
+  - **An HTTPS access token**, sent as the password for user
+    `x-access-token`. On GitHub, use a fine-grained token with *Contents:
+    read-only* on that one repo.
+
+  Keys and tokens are stored unencrypted in SQLite (and the key is also
+  written to `data/ssh/<user>.key`, mode 600), so protect the data directory.
 
 ## Development
 
@@ -114,7 +123,8 @@ All routes are under `/api` and, except login, need `Authorization: Bearer <toke
 | POST | `/auth/login` | `{username, password}` → `{token}` |
 | POST | `/auth/logout` | |
 | GET / PATCH | `/me` | profile, `desired_retention`, `new_per_day` |
-| GET / PUT | `/repo` | `{url, branch?, access_token?}`; omit the token to keep it, `null` removes it |
+| GET / PUT | `/repo` | `{url, branch?, access_token?, ssh_private_key?}`; omit a secret to keep it, `null` removes it |
+| POST | `/repo/ssh-key` | generate a new Ed25519 deploy key; returns the repo with `ssh_public_key` |
 | POST | `/repo/sync` | fetch and re-import now |
 | GET | `/entries?q=&tag=` | list |
 | GET | `/entries/{id}` | one entry and its review state |
@@ -127,4 +137,4 @@ All routes are under `/api` and, except login, need `Authorization: Bearer <toke
 - Images and other assets referenced from entries (serve blobs from the mirror).
 - Webhook endpoint so a push triggers a sync immediately.
 - Fit per-user FSRS parameters from `review_log`.
-- SSH deploy keys, and encrypting tokens at rest.
+- Encrypting tokens and keys at rest.

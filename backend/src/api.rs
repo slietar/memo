@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::auth::{self, AuthUser};
 use crate::error::{AppError, AppResult};
 use crate::scheduler::{CardState, Previews, Rating};
+use crate::sshkey;
 use crate::state::AppState;
 use crate::sync::{self, SyncReport};
 
@@ -19,6 +20,7 @@ pub fn router() -> Router<AppState> {
         .route("/me", get(me).patch(update_me))
         .route("/repo", get(get_repo).put(put_repo))
         .route("/repo/sync", post(sync_repo))
+        .route("/repo/ssh-key", post(generate_ssh_key))
         .route("/entries", get(list_entries))
         .route("/entries/{id}", get(get_entry))
         .route("/review/queue", get(review_queue))
@@ -110,6 +112,7 @@ struct RepoRow {
     url: String,
     branch: Option<String>,
     access_token: Option<String>,
+    ssh_public_key: Option<String>,
     last_commit: Option<String>,
     last_synced_at: Option<DateTime<Utc>>,
     last_error: Option<String>,
@@ -127,6 +130,7 @@ async fn get_repo(State(state): State<AppState>, user: AuthUser) -> AppResult<Js
             "url": r.url,
             "branch": r.branch,
             "has_token": r.access_token.is_some(),
+            "ssh_public_key": r.ssh_public_key,
             "last_commit": r.last_commit,
             "last_synced_at": r.last_synced_at,
             "last_error": r.last_error,
@@ -142,6 +146,10 @@ struct PutRepo {
     /// Omit to keep the current token, `null` to remove it.
     #[serde(default, deserialize_with = "double_option")]
     access_token: Option<Option<String>>,
+    /// Unencrypted OpenSSH private key for SSH URLs. Omit to keep the
+    /// current key, `null` to remove it.
+    #[serde(default, deserialize_with = "double_option")]
+    ssh_private_key: Option<Option<String>>,
 }
 
 fn double_option<'de, D: serde::Deserializer<'de>>(
@@ -175,19 +183,53 @@ async fn put_repo(
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
 
+    let key_given = body.ssh_private_key.is_some();
+    let key = match body
+        .ssh_private_key
+        .flatten()
+        .filter(|k| !k.trim().is_empty())
+    {
+        Some(pasted) => Some(sshkey::parse(&pasted).map_err(AppError::BadRequest)?),
+        None => None,
+    };
+
     sqlx::query(
-        r#"INSERT INTO repos (user_id, url, branch, access_token) VALUES (?, ?, ?, ?)
+        r#"INSERT INTO repos (user_id, url, branch, access_token, ssh_private_key, ssh_public_key)
+           VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT (user_id) DO UPDATE SET
              url = excluded.url, branch = excluded.branch,
-             access_token = CASE WHEN ? THEN excluded.access_token ELSE repos.access_token END"#,
+             access_token = CASE WHEN ? THEN excluded.access_token ELSE repos.access_token END,
+             ssh_private_key = CASE WHEN ? THEN excluded.ssh_private_key ELSE repos.ssh_private_key END,
+             ssh_public_key = CASE WHEN ? THEN excluded.ssh_public_key ELSE repos.ssh_public_key END"#,
     )
     .bind(user.id)
     .bind(url)
     .bind(branch)
     .bind(token)
+    .bind(key.as_ref().map(|k| &k.private))
+    .bind(key.as_ref().map(|k| &k.public))
     .bind(token_given)
+    .bind(key_given)
+    .bind(key_given)
     .execute(&state.db)
     .await?;
+    get_repo(State(state), user).await
+}
+
+/// Generate a new deploy key for the user's repo and return the public half
+/// to add on GitHub (Settings → Deploy keys, read-only).
+async fn generate_ssh_key(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
+    let pair = sshkey::generate(&format!("memo-{}", user.username))?;
+    let updated =
+        sqlx::query("UPDATE repos SET ssh_private_key = ?, ssh_public_key = ? WHERE user_id = ?")
+            .bind(&pair.private)
+            .bind(&pair.public)
+            .bind(user.id)
+            .execute(&state.db)
+            .await?;
+    if updated.rows_affected() == 0 {
+        return Err(AppError::BadRequest("save a repository URL first".into()));
+    }
     get_repo(State(state), user).await
 }
 

@@ -2,6 +2,12 @@ import { useEffect, useState } from 'react';
 import { api, type Me, type Repo } from '../api';
 import { syncNow, type SyncStatus } from '../sync';
 
+/** `git@host:path` or `ssh://...` */
+function isSshUrl(url: string) {
+  const u = url.trim();
+  return u.startsWith('ssh://') || /^[\w.-]+@[\w.-]+:/.test(u);
+}
+
 export function Settings({
   me,
   status,
@@ -15,6 +21,10 @@ export function Settings({
   const [url, setUrl] = useState('');
   const [branch, setBranch] = useState('');
   const [token, setToken] = useState('');
+  const [sshKey, setSshKey] = useState('');
+  const [pasting, setPasting] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const isSsh = isSshUrl(url);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [newPerDay, setNewPerDay] = useState(me.new_per_day);
@@ -39,10 +49,13 @@ export function Settings({
       await api.putRepo({
         url,
         branch: branch || null,
-        // Only send the token when the user typed one.
-        ...(token ? { access_token: token } : {}),
+        // Only send secrets the user typed; blank keeps what's saved.
+        ...(token && !isSsh ? { access_token: token } : {}),
+        ...(sshKey && isSsh ? { ssh_private_key: sshKey } : {}),
       });
       setToken('');
+      setSshKey('');
+      setPasting(false);
       const report = await api.syncRepo();
       setMessage(
         `Imported ${report.imported} entries from ${report.commit.slice(0, 7)}` +
@@ -62,6 +75,34 @@ export function Settings({
     setRepo(await api.putRepo({ url: repo.url, branch: repo.branch, access_token: null }));
   }
 
+  async function generateKey() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      // The key belongs to the repo row, so save the URL first.
+      await api.putRepo({ url, branch: branch || null });
+      setRepo(await api.generateSshKey());
+      setPasting(false);
+      setMessage('Key generated. Add it to the repo on GitHub, then press Save and sync.');
+    } catch (err) {
+      setMessage((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeKey() {
+    if (!repo) return;
+    setRepo(await api.putRepo({ url: repo.url, branch: repo.branch, ssh_private_key: null }));
+  }
+
+  async function copyPublicKey() {
+    if (!repo?.ssh_public_key) return;
+    await navigator.clipboard.writeText(repo.ssh_public_key);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  }
+
   async function saveScheduling() {
     await api.updateMe({ new_per_day: newPerDay, desired_retention: retention });
     setMessage('Saved.');
@@ -73,18 +114,17 @@ export function Settings({
       <section>
         <h2>Content repository</h2>
         <p className="muted small">
-          Memo reads Markdown entries from this Git repo. It never writes to it. For a private repo,
-          paste a read-only access token (on GitHub: a fine-grained token with “Contents: read” on
-          this repo only).
+          Memo reads Markdown entries from this Git repo and never writes to it. For a private repo,
+          use an SSH URL with a read-only deploy key, or an HTTPS URL with a read-only access token.
         </p>
         <form onSubmit={saveAndSync}>
           <label>
-            HTTPS URL
+            Repository URL
             <input
               required
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://github.com/you/notes.git"
+              placeholder="git@github.com:you/notes.git"
               autoCapitalize="off"
               autoCorrect="off"
             />
@@ -93,25 +133,82 @@ export function Settings({
             Branch <span className="muted">(blank for the default branch)</span>
             <input value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" />
           </label>
-          <label>
-            Access token{' '}
-            {repo?.has_token && (
-              <span className="muted">
-                (saved —{' '}
-                <button type="button" className="link" onClick={() => void removeToken()}>
-                  remove
-                </button>
-                )
-              </span>
-            )}
-            <input
-              type="password"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              placeholder={repo?.has_token ? 'Leave blank to keep' : 'Only for private repos'}
-              autoComplete="off"
-            />
-          </label>
+          {isSsh ? (
+            <div className="field">
+              <div className="field-label">Deploy key</div>
+              {repo?.ssh_public_key && !pasting ? (
+                <>
+                  <p className="muted small">
+                    Add this public key to the repo on GitHub under Settings → Deploy keys, with
+                    write access left off.
+                  </p>
+                  <pre className="pubkey">{repo.ssh_public_key}</pre>
+                  <div className="row">
+                    <button type="button" onClick={() => void copyPublicKey()}>
+                      {copied ? 'Copied' : 'Copy public key'}
+                    </button>
+                    <button type="button" onClick={() => setPasting(true)}>
+                      Use another key
+                    </button>
+                    <button type="button" className="link" onClick={() => void removeKey()}>
+                      Remove
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="muted small">
+                    Generate a key here and add its public half to GitHub, or paste an existing
+                    private key without a passphrase (the contents of e.g.{' '}
+                    <code>~/.ssh/memo_deploy</code>).
+                  </p>
+                  <textarea
+                    className="mono"
+                    rows={5}
+                    value={sshKey}
+                    onChange={(e) => setSshKey(e.target.value)}
+                    placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <div className="row">
+                    <button
+                      type="button"
+                      disabled={busy || !url || !status.online}
+                      onClick={() => void generateKey()}
+                    >
+                      Generate a new key
+                    </button>
+                    {pasting && (
+                      <button type="button" className="link" onClick={() => setPasting(false)}>
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          ) : (
+            <label>
+              Access token{' '}
+              {repo?.has_token && (
+                <span className="muted">
+                  (saved —{' '}
+                  <button type="button" className="link" onClick={() => void removeToken()}>
+                    remove
+                  </button>
+                  )
+                </span>
+              )}
+              <input
+                type="password"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                placeholder={repo?.has_token ? 'Leave blank to keep' : 'Only for private repos'}
+                autoComplete="off"
+              />
+            </label>
+          )}
           <button className="primary" disabled={busy || !status.online}>
             {busy ? 'Syncing…' : 'Save and sync'}
           </button>

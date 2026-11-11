@@ -7,7 +7,8 @@ use serde::Serialize;
 use sqlx::SqlitePool;
 
 use crate::entry;
-use crate::git::{self, RemoteSpec};
+use crate::git::{self, RemoteSpec, SshAuth};
+use crate::sshkey;
 use crate::state::AppState;
 
 #[derive(Debug, Clone, Serialize)]
@@ -29,6 +30,7 @@ struct RepoRow {
     url: String,
     branch: Option<String>,
     access_token: Option<String>,
+    ssh_private_key: Option<String>,
 }
 
 pub async fn sync_user(state: &AppState, user_id: i64) -> anyhow::Result<SyncReport> {
@@ -36,14 +38,19 @@ pub async fn sync_user(state: &AppState, user_id: i64) -> anyhow::Result<SyncRep
     let lock = state.sync_lock(user_id).await;
     let _guard = lock.lock().await;
 
-    let repo: RepoRow =
-        sqlx::query_as("SELECT url, branch, access_token FROM repos WHERE user_id = ?")
-            .bind(user_id)
-            .fetch_optional(&state.db)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("no repository configured"))?;
+    let repo: RepoRow = sqlx::query_as(
+        "SELECT url, branch, access_token, ssh_private_key FROM repos WHERE user_id = ?",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("no repository configured"))?;
 
     let repo_dir = state.data_dir.join("repos").join(format!("{user_id}.git"));
+    let key_files = match &repo.ssh_private_key {
+        Some(key) => Some(sshkey::write_key_file(&state.data_dir, user_id, key)?),
+        None => None,
+    };
     let fetched = tokio::task::spawn_blocking(move || {
         git::fetch_snapshot(
             &repo_dir,
@@ -51,6 +58,10 @@ pub async fn sync_user(state: &AppState, user_id: i64) -> anyhow::Result<SyncRep
                 url: &repo.url,
                 branch: repo.branch.as_deref(),
                 token: repo.access_token.as_deref(),
+                ssh: key_files.as_ref().map(|(key_file, known_hosts)| SshAuth {
+                    key_file,
+                    known_hosts,
+                }),
             },
         )
     })

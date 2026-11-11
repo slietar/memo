@@ -98,6 +98,53 @@ input {
   margin-top: 0.25rem;
 }
 
+textarea {
+  width: 100%;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+
+.mono,
+.pubkey {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+}
+
+.pubkey {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.6rem 0.75rem;
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin: 0.25rem 0 0.5rem;
+}
+
+.field {
+  margin-bottom: 0.9rem;
+}
+
+.field-label {
+  font-size: 0.95rem;
+}
+
+.field .muted.small {
+  margin: 0.25rem 0 0.5rem;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.5rem;
+}
+
 input[type='range'] {
   padding: 0;
   border: none;

@@ -71,6 +71,8 @@ export interface Repo {
   url: string;
   branch: string | null;
   has_token: boolean;
+  /** Public half of the deploy key, to add on GitHub. */
+  ssh_public_key: string | null;
   last_commit: string | null;
   last_synced_at: string | null;
   last_error: string | null;
@@ -151,8 +153,13 @@ export const api = {
   updateMe: (patch: Partial<Pick<Me, 'desired_retention' | 'new_per_day'>>) =>
     request<unknown>('PATCH', '/me', patch),
   repo: () => request<Repo | null>('GET', '/repo'),
-  putRepo: (body: { url: string; branch?: string | null; access_token?: string | null }) =>
-    request<Repo>('PUT', '/repo', body),
+  putRepo: (body: {
+    url: string;
+    branch?: string | null;
+    access_token?: string | null;
+    ssh_private_key?: string | null;
+  }) => request<Repo>('PUT', '/repo', body),
+  generateSshKey: () => request<Repo>('POST', '/repo/ssh-key'),
   syncRepo: () => request<SyncReport>('POST', '/repo/sync'),
   entries: (params: { tag?: string; q?: string } = {}) => {
     const qs = new URLSearchParams(

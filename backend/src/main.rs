@@ -4,6 +4,7 @@ mod entry;
 mod error;
 mod git;
 mod scheduler;
+mod sshkey;
 mod state;
 mod sync;
 
