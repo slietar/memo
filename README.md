@@ -132,16 +132,23 @@ docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/you/memo:lates
 docker build -t memo .
 ```
 
-Run it with the data directory on a volume (see `compose.yaml`):
+To deploy on a server with HTTPS, use `compose.yaml`, which runs Memo behind
+Caddy. Caddy gets and renews a Let's Encrypt certificate on its own:
 
 ```sh
-docker run -d --name memo -p 127.0.0.1:3000:3000 -v memo-data:/data memo
-docker exec -it memo memo-server user add simon
+echo "MEMO_DOMAIN=memo.example.com" > .env
+docker compose up -d --build
+docker compose exec memo memo-server user add simon
 ```
 
-It runs as an unprivileged user and listens on port 3000; put HTTPS in front
-of it. Everything that needs to persist (SQLite DB, repo mirrors, deploy keys,
-known_hosts) is under `/data`.
+The domain's DNS must point at the server, with ports 80 and 443 open. If
+the domain is on Cloudflare, either leave the record unproxied (grey cloud) or
+set SSL/TLS to *Full (strict)*. The Caddyfile also marks `sw.js` and
+`index.html` as `no-cache`, so a CDN never serves a stale app version.
+
+Memo runs as an unprivileged user. Everything that needs to persist (SQLite
+DB, repo mirrors, deploy keys, known_hosts) is in the `memo-data` volume.
+To update, pull or copy the new code and run `docker compose up -d --build`.
 
 ## API
 

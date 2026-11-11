@@ -1,16 +1,37 @@
-# Minimal deployment. Put a TLS-terminating proxy (Caddy, Traefik, Tailscale
-# Serve, ...) in front: service workers need HTTPS.
+# Production deployment: Memo behind Caddy, which gets and renews HTTPS
+# certificates automatically.
+#
+#   echo "MEMO_DOMAIN=memo.example.com" > .env
+#   docker compose up -d --build
+#   docker compose exec memo memo-server user add simon
+#
+# The domain's DNS must point at this machine, and ports 80 and 443 must be
+# reachable from the internet.
 services:
   memo:
     build: .
-    # image: ghcr.io/you/memo:latest
     restart: unless-stopped
-    ports:
-      - "127.0.0.1:3000:3000"
     volumes:
       - memo-data:/data
     environment:
       MEMO_SYNC_INTERVAL_MINUTES: "30"
 
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [memo]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      MEMO_DOMAIN: ${MEMO_DOMAIN:?set MEMO_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
 volumes:
   memo-data:
+  caddy-data:
+  caddy-config:
