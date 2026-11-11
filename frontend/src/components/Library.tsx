@@ -1,25 +1,25 @@
-import { useEffect, useState } from 'react'
-import { api, type Entry, type EntrySummary } from '../api'
-import { Markdown } from './Markdown'
+import { useEffect, useState } from 'react';
+import { api, type Entry, type EntrySummary } from '../api';
+import { Markdown } from './Markdown';
 
 export function Library() {
-  const [query, setQuery] = useState('')
-  const [entries, setEntries] = useState<EntrySummary[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [open, setOpen] = useState<Entry | null>(null)
+  const [query, setQuery] = useState('');
+  const [entries, setEntries] = useState<EntrySummary[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState<Entry | null>(null);
 
   useEffect(() => {
     const t = setTimeout(() => {
       api
         .entries({ q: query.trim() || undefined })
         .then((r) => {
-          setEntries(r.entries)
-          setError(null)
+          setEntries(r.entries);
+          setError(null);
         })
-        .catch(() => setError('The library needs a connection.'))
-    }, 200)
-    return () => clearTimeout(t)
-  }, [query])
+        .catch(() => setError('The library needs a connection.'));
+    }, 200);
+    return () => clearTimeout(t);
+  }, [query]);
 
   if (open) {
     return (
@@ -38,7 +38,7 @@ export function Library() {
           <Markdown>{open.body}</Markdown>
         )}
       </div>
-    )
+    );
   }
 
   return (
@@ -63,5 +63,5 @@ export function Library() {
       </ul>
       {entries?.length === 0 && <p className="muted">No entries. Connect a repo in Settings.</p>}
     </div>
-  )
+  );
 }

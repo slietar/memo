@@ -78,7 +78,7 @@ npm run dev
 Sign in, open **Settings**, enter your repo URL (and a token if it's private),
 and press **Save and sync**.
 
-Tests: `cargo test` in `backend/`.
+Tests: `cargo test` in `backend/`. Frontend formatting is Prettier (semicolons on): `npm run format`, or `npm run format:check` in CI.
 
 ## Running it for real
 

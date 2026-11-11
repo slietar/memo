@@ -1,25 +1,27 @@
-import { useState } from 'react'
-import { api, setToken } from '../api'
+import { useState } from 'react';
+import { api, setToken } from '../api';
 
 export function Login({ onLogin }: { onLogin: () => void }) {
-  const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
-  const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   async function submit(e: React.FormEvent) {
-    e.preventDefault()
-    setBusy(true)
-    setError(null)
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
     try {
-      const { token } = await api.login(username, password)
-      setToken(token)
-      onLogin()
+      const { token } = await api.login(username, password);
+      setToken(token);
+      onLogin();
     } catch (err) {
-      setError(navigator.onLine ? 'Wrong username or password.' : 'You need a connection to sign in.')
-      console.warn(err)
+      setError(
+        navigator.onLine ? 'Wrong username or password.' : 'You need a connection to sign in.',
+      );
+      console.warn(err);
     } finally {
-      setBusy(false)
+      setBusy(false);
     }
   }
 
@@ -45,5 +47,5 @@ export function Login({ onLogin }: { onLogin: () => void }) {
         Sign in
       </button>
     </form>
-  )
+  );
 }

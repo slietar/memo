@@ -1,63 +1,71 @@
-import { useEffect, useState } from 'react'
-import { api, type Me, type Repo } from '../api'
-import { syncNow, type SyncStatus } from '../sync'
+import { useEffect, useState } from 'react';
+import { api, type Me, type Repo } from '../api';
+import { syncNow, type SyncStatus } from '../sync';
 
-export function Settings({ me, status, onLogout }: { me: Me; status: SyncStatus; onLogout: () => void }) {
-  const [repo, setRepo] = useState<Repo | null>(null)
-  const [url, setUrl] = useState('')
-  const [branch, setBranch] = useState('')
-  const [token, setToken] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState<string | null>(null)
-  const [newPerDay, setNewPerDay] = useState(me.new_per_day)
-  const [retention, setRetention] = useState(me.desired_retention)
+export function Settings({
+  me,
+  status,
+  onLogout,
+}: {
+  me: Me;
+  status: SyncStatus;
+  onLogout: () => void;
+}) {
+  const [repo, setRepo] = useState<Repo | null>(null);
+  const [url, setUrl] = useState('');
+  const [branch, setBranch] = useState('');
+  const [token, setToken] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [newPerDay, setNewPerDay] = useState(me.new_per_day);
+  const [retention, setRetention] = useState(me.desired_retention);
 
   useEffect(() => {
     api
       .repo()
       .then((r) => {
-        setRepo(r)
-        setUrl(r?.url ?? '')
-        setBranch(r?.branch ?? '')
+        setRepo(r);
+        setUrl(r?.url ?? '');
+        setBranch(r?.branch ?? '');
       })
-      .catch(() => setMessage('Settings need a connection.'))
-  }, [])
+      .catch(() => setMessage('Settings need a connection.'));
+  }, []);
 
   async function saveAndSync(e: React.FormEvent) {
-    e.preventDefault()
-    setBusy(true)
-    setMessage(null)
+    e.preventDefault();
+    setBusy(true);
+    setMessage(null);
     try {
       await api.putRepo({
         url,
         branch: branch || null,
         // Only send the token when the user typed one.
         ...(token ? { access_token: token } : {}),
-      })
-      setToken('')
-      const report = await api.syncRepo()
+      });
+      setToken('');
+      const report = await api.syncRepo();
       setMessage(
         `Imported ${report.imported} entries from ${report.commit.slice(0, 7)}` +
           (report.warnings.length ? `, ${report.warnings.length} skipped.` : '.'),
-      )
-      await syncNow()
+      );
+      await syncNow();
     } catch (err) {
-      setMessage((err as Error).message)
+      setMessage((err as Error).message);
     } finally {
-      setRepo(await api.repo().catch(() => null))
-      setBusy(false)
+      setRepo(await api.repo().catch(() => null));
+      setBusy(false);
     }
   }
 
   async function removeToken() {
-    if (!repo) return
-    setRepo(await api.putRepo({ url: repo.url, branch: repo.branch, access_token: null }))
+    if (!repo) return;
+    setRepo(await api.putRepo({ url: repo.url, branch: repo.branch, access_token: null }));
   }
 
   async function saveScheduling() {
-    await api.updateMe({ new_per_day: newPerDay, desired_retention: retention })
-    setMessage('Saved.')
-    await syncNow()
+    await api.updateMe({ new_per_day: newPerDay, desired_retention: retention });
+    setMessage('Saved.');
+    await syncNow();
   }
 
   return (
@@ -111,7 +119,9 @@ export function Settings({ me, status, onLogout }: { me: Me; status: SyncStatus;
         {message && <p className="message">{message}</p>}
         {repo && (
           <div className="muted small">
-            {repo.last_synced_at && <p>Last synced {new Date(repo.last_synced_at).toLocaleString()}</p>}
+            {repo.last_synced_at && (
+              <p>Last synced {new Date(repo.last_synced_at).toLocaleString()}</p>
+            )}
             {repo.last_error && <p className="error">Last error: {repo.last_error}</p>}
             {repo.warnings.length > 0 && (
               <details>
@@ -166,5 +176,5 @@ export function Settings({ me, status, onLogout }: { me: Me; status: SyncStatus;
         <button onClick={onLogout}>Sign out</button>
       </section>
     </div>
-  )
+  );
 }

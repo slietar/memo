@@ -1,146 +1,146 @@
 // Typed client for the Memo backend (`/api`).
 
-export type Kind = 'card' | 'note'
+export type Kind = 'card' | 'note';
 
 export interface Entry {
-  id: string
-  path: string
-  kind: Kind
-  title: string
-  tags: string[]
-  front_matter: Record<string, unknown>
-  body: string
-  prompt: string | null
-  response: string | null
-  updated_at: string
+  id: string;
+  path: string;
+  kind: Kind;
+  title: string;
+  tags: string[];
+  front_matter: Record<string, unknown>;
+  body: string;
+  prompt: string | null;
+  response: string | null;
+  updated_at: string;
 }
 
 export interface CardState {
-  due: string
-  last_review: string
-  stability: number
-  difficulty: number
-  reps: number
-  lapses: number
+  due: string;
+  last_review: string;
+  stability: number;
+  difficulty: number;
+  reps: number;
+  lapses: number;
 }
 
 /** Interval in days each rating would give. */
 export interface Previews {
-  again: number
-  hard: number
-  good: number
-  easy: number
+  again: number;
+  hard: number;
+  good: number;
+  easy: number;
 }
 
 export interface QueueItem {
-  entry: Entry
-  state: CardState | null
-  previews: Previews | null
+  entry: Entry;
+  state: CardState | null;
+  previews: Previews | null;
 }
 
 export interface Queue {
-  generated_at: string
-  horizon: string
-  new_remaining_today: number
-  items: QueueItem[]
+  generated_at: string;
+  horizon: string;
+  new_remaining_today: number;
+  items: QueueItem[];
 }
 
-export type Rating = 1 | 2 | 3 | 4
+export type Rating = 1 | 2 | 3 | 4;
 
 export interface ReviewIn {
-  id: string
-  entry_id: string
-  rating: Rating
-  reviewed_at: string
+  id: string;
+  entry_id: string;
+  rating: Rating;
+  reviewed_at: string;
 }
 
 export interface ReviewSyncResult {
-  applied: { id: string; entry_id: string; due?: string; stale?: boolean }[]
-  duplicates: string[]
-  rejected: { id: string; reason: string }[]
+  applied: { id: string; entry_id: string; due?: string; stale?: boolean }[];
+  duplicates: string[];
+  rejected: { id: string; reason: string }[];
 }
 
 export interface Me {
-  id: number
-  username: string
-  desired_retention: number
-  new_per_day: number
+  id: number;
+  username: string;
+  desired_retention: number;
+  new_per_day: number;
 }
 
 export interface Repo {
-  url: string
-  branch: string | null
-  has_token: boolean
-  last_commit: string | null
-  last_synced_at: string | null
-  last_error: string | null
-  warnings: { path: string; reason: string }[]
+  url: string;
+  branch: string | null;
+  has_token: boolean;
+  last_commit: string | null;
+  last_synced_at: string | null;
+  last_error: string | null;
+  warnings: { path: string; reason: string }[];
 }
 
 export interface SyncReport {
-  commit: string
-  imported: number
-  removed: number
-  warnings: { path: string; reason: string }[]
+  commit: string;
+  imported: number;
+  removed: number;
+  warnings: { path: string; reason: string }[];
 }
 
 export interface EntrySummary {
-  id: string
-  path: string
-  kind: Kind
-  title: string
-  tags: string[]
-  due: string | null
+  id: string;
+  path: string;
+  kind: Kind;
+  title: string;
+  tags: string[];
+  due: string | null;
 }
 
 export interface Stats {
-  total: number
-  unseen: number
-  due_now: number
-  reviews_24h: number
+  total: number;
+  unseen: number;
+  due_now: number;
+  reviews_24h: number;
 }
 
-const TOKEN_KEY = 'memo.token'
+const TOKEN_KEY = 'memo.token';
 
-export const getToken = () => localStorage.getItem(TOKEN_KEY)
+export const getToken = () => localStorage.getItem(TOKEN_KEY);
 export const setToken = (t: string | null) =>
-  t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY)
+  t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY);
 
 export class ApiError extends Error {
-  status: number
+  status: number;
   constructor(status: number, message: string) {
-    super(message)
-    this.status = status
+    super(message);
+    this.status = status;
   }
 }
 
 /** Fired when the server rejects our token. */
-export const UNAUTHORIZED_EVENT = 'memo:unauthorized'
+export const UNAUTHORIZED_EVENT = 'memo:unauthorized';
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = {}
-  const token = getToken()
-  if (token) headers.Authorization = `Bearer ${token}`
-  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  const headers: Record<string, string> = {};
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
 
   const res = await fetch(`/api${path}`, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
-  })
+  });
   if (res.status === 401 && path !== '/auth/login') {
-    window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+    window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
   }
   if (!res.ok) {
-    let message = res.statusText
+    let message = res.statusText;
     try {
-      message = (await res.json()).error ?? message
+      message = (await res.json()).error ?? message;
     } catch {
       /* not JSON */
     }
-    throw new ApiError(res.status, message)
+    throw new ApiError(res.status, message);
   }
-  return res.json() as Promise<T>
+  return res.json() as Promise<T>;
 }
 
 export const api = {
@@ -157,8 +157,8 @@ export const api = {
   entries: (params: { tag?: string; q?: string } = {}) => {
     const qs = new URLSearchParams(
       Object.entries(params).filter(([, v]) => v) as [string, string][],
-    )
-    return request<{ entries: EntrySummary[] }>('GET', `/entries?${qs}`)
+    );
+    return request<{ entries: EntrySummary[] }>('GET', `/entries?${qs}`);
   },
   entry: (id: string) =>
     request<{ entry: Entry; state: CardState | null }>('GET', `/entries/${encodeURIComponent(id)}`),
@@ -170,4 +170,4 @@ export const api = {
   syncReviews: (reviews: ReviewIn[]) =>
     request<ReviewSyncResult>('POST', '/review/sync', { reviews }),
   stats: () => request<Stats>('GET', '/stats'),
-}
+};
