@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, type Collection, type Entry, type EntrySummary } from '../api';
 import { syncNow } from '../sync';
 import { Markdown } from './Markdown';
@@ -9,6 +9,29 @@ export function Library() {
   const [collections, setCollections] = useState<Collection[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<Entry | null>(null);
+  // On narrow screens the list is hidden while an entry is open, which loses
+  // the page's scroll position. Remember it and put it back on "Back".
+  const listScroll = useRef<number | null>(null);
+
+  async function openEntry(id: string) {
+    const r = await api.entry(id);
+    if (!open) listScroll.current = window.scrollY;
+    setOpen(r.entry);
+  }
+
+  function closeEntry() {
+    setOpen(null);
+  }
+
+  useLayoutEffect(() => {
+    if (window.matchMedia('(min-width: 900px)').matches) return;
+    if (open) {
+      window.scrollTo(0, 0);
+    } else if (listScroll.current !== null) {
+      window.scrollTo(0, listScroll.current);
+      listScroll.current = null;
+    }
+  }, [open]);
 
   const loadEntries = useCallback(async (q: string) => {
     try {
@@ -90,7 +113,7 @@ export function Library() {
             <li
               key={e.id}
               className={`${e.enabled ? '' : 'disabled'} ${open?.id === e.id ? 'selected' : ''}`}
-              onClick={() => api.entry(e.id).then((r) => setOpen(r.entry))}
+              onClick={() => void openEntry(e.id)}
             >
               <div className="entry-title">{e.title}</div>
               <div className="muted small">
@@ -107,7 +130,7 @@ export function Library() {
       <div className="library-detail">
         {open ? (
           <div className="library-entry">
-            <button className="link back" onClick={() => setOpen(null)}>
+            <button className="link back" onClick={closeEntry}>
               ← Back
             </button>
             <p className="muted small">{open.path}</p>
