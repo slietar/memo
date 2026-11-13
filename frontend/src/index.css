@@ -51,7 +51,8 @@ body {
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
   color: inherit;
 }
@@ -239,6 +240,53 @@ main {
   flex-direction: column;
   gap: 0.75rem;
   min-height: calc(100dvh - 140px);
+}
+
+.review-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.review-toolbar select {
+  flex: 1 1 10rem;
+  min-width: 0;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.segmented {
+  display: flex;
+  flex: 1 1 14rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 2px;
+}
+
+.segmented button {
+  flex: 1;
+  border: none;
+  background: none;
+  border-radius: 8px;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.9rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.segmented button.active {
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.segmented .count {
+  font-size: 0.8em;
+  opacity: 0.75;
 }
 
 .review-meta {
@@ -629,6 +677,23 @@ kbd {
   .review {
     min-height: auto;
     gap: 1rem;
+  }
+
+  .review-toolbar select,
+  .segmented {
+    flex: none;
+  }
+
+  .review-toolbar select {
+    min-width: 14rem;
+  }
+
+  .segmented {
+    margin-left: auto;
+  }
+
+  .segmented button {
+    padding: 0.35rem 0.9rem;
   }
 
   .card {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Rating } from '../api';
 import * as store from '../db';
 import { refreshPending, syncNow } from '../sync';
@@ -16,6 +16,31 @@ const RATINGS: {
 ];
 
 const RELEARN_MINUTES = 10;
+
+type Mode = 'all' | 'due' | 'new';
+const MODES: { mode: Mode; label: string }[] = [
+  { mode: 'all', label: 'All' },
+  { mode: 'due', label: 'Review' },
+  { mode: 'new', label: 'New' },
+];
+
+const FILTER_KEY = 'memo.review-filter';
+
+interface Filter {
+  /** Empty string for every collection. */
+  collection: string;
+  mode: Mode;
+}
+
+function loadFilter(): Filter {
+  try {
+    const f = JSON.parse(localStorage.getItem(FILTER_KEY) ?? 'null');
+    if (f && typeof f.collection === 'string' && ['all', 'due', 'new'].includes(f.mode)) return f;
+  } catch {
+    /* ignore */
+  }
+  return { collection: '', mode: 'all' };
+}
 
 function formatInterval(days: number) {
   if (days < 1 / 24) return `${Math.round(days * 1440)}m`;
@@ -35,6 +60,18 @@ export function Review({ syncing }: { syncing: boolean }) {
   const [items, setItems] = useState<store.LocalItem[] | null>(null);
   const [revealed, setRevealed] = useState(false);
   const [doneToday, setDoneToday] = useState(0);
+  const [filter, setFilterState] = useState<Filter>(loadFilter);
+
+  function setFilter(f: Partial<Filter>) {
+    const next = { ...filter, ...f };
+    setFilterState(next);
+    setRevealed(false);
+    try {
+      localStorage.setItem(FILTER_KEY, JSON.stringify(next));
+    } catch {
+      /* ignore */
+    }
+  }
 
   const load = useCallback(async () => setItems(await store.dueItems()), []);
 
@@ -48,7 +85,38 @@ export function Review({ syncing }: { syncing: boolean }) {
     return () => clearInterval(t);
   }, [load]);
 
-  const current = items?.[0];
+  // Items in the chosen collection, before the new/review split, so the mode
+  // buttons can show counts.
+  const inCollection = useMemo(
+    () =>
+      items?.filter((it) => !filter.collection || it.entry.collection === filter.collection) ??
+      null,
+    [items, filter.collection],
+  );
+  const counts = useMemo(() => {
+    const isNew = inCollection?.filter((it) => it.state === null).length ?? 0;
+    return { all: inCollection?.length ?? 0, new: isNew, due: (inCollection?.length ?? 0) - isNew };
+  }, [inCollection]);
+  const visible = useMemo(
+    () =>
+      inCollection?.filter(
+        (it) => filter.mode === 'all' || (filter.mode === 'new') === (it.state === null),
+      ) ?? null,
+    [inCollection, filter.mode],
+  );
+  // Collections with something to do now, plus the selected one so the picker
+  // never loses it.
+  const collections = useMemo(() => {
+    const byName = new Map<string, number>();
+    for (const it of items ?? []) {
+      const c = it.entry.collection;
+      if (c) byName.set(c, (byName.get(c) ?? 0) + 1);
+    }
+    if (filter.collection && !byName.has(filter.collection)) byName.set(filter.collection, 0);
+    return [...byName].sort(([a], [b]) => a.localeCompare(b));
+  }, [items, filter.collection]);
+
+  const current = visible?.[0];
 
   const rate = useCallback(
     async (rating: Rating) => {
@@ -75,7 +143,8 @@ export function Review({ syncing }: { syncing: boolean }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!current || e.target instanceof HTMLInputElement) return;
+      if (!current || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement)
+        return;
       if (!revealed && (e.key === ' ' || e.key === 'Enter')) {
         e.preventDefault();
         setRevealed(true);
@@ -87,14 +156,58 @@ export function Review({ syncing }: { syncing: boolean }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [current, revealed, rate]);
 
-  if (items === null) return <div className="empty">Loading…</div>;
+  if (items === null || visible === null) return <div className="empty">Loading…</div>;
+
+  const filtered = filter.collection !== '' || filter.mode !== 'all';
+  const toolbar = (
+    <div className="review-toolbar">
+      <select
+        aria-label="Collection"
+        value={filter.collection}
+        onChange={(e) => setFilter({ collection: e.target.value })}
+      >
+        <option value="">All collections ({items.length})</option>
+        {collections.map(([name, n]) => (
+          <option key={name} value={name}>
+            {name} ({n})
+          </option>
+        ))}
+      </select>
+      <div className="segmented" role="radiogroup" aria-label="Cards to show">
+        {MODES.map(({ mode, label }) => (
+          <button
+            key={mode}
+            role="radio"
+            aria-checked={filter.mode === mode}
+            className={filter.mode === mode ? 'active' : ''}
+            onClick={() => setFilter({ mode })}
+          >
+            {label} <span className="count">{counts[mode]}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 
   if (!current) {
     return (
-      <div className="empty">
-        <div className="empty-mark">✓</div>
-        <h2>All caught up</h2>
-        <p>{doneToday > 0 ? `${doneToday} reviewed this session.` : 'Nothing is due right now.'}</p>
+      <div className="review">
+        {toolbar}
+        <div className="empty">
+          <div className="empty-mark">✓</div>
+          <h2>{filtered && items.length > 0 ? 'Nothing here' : 'All caught up'}</h2>
+          <p>
+            {doneToday > 0 && `${doneToday} reviewed this session. `}
+            {filtered && items.length > 0
+              ? `${items.length} ${items.length === 1 ? 'card is' : 'cards are'} hidden by this filter.`
+              : doneToday === 0 && 'Nothing is due right now.'}
+          </p>
+          {filtered && items.length > 0 && (
+            <button onClick={() => setFilter({ collection: '', mode: 'all' })}>
+              Show everything
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -106,8 +219,9 @@ export function Review({ syncing }: { syncing: boolean }) {
 
   return (
     <div className="review">
+      {toolbar}
       <div className="review-meta">
-        <span>{items.length} due</span>
+        <span>{visible.length} left</span>
         <span className={`badge ${state ? '' : 'badge-new'}`}>{state ? entry.kind : 'new'}</span>
         {entry.tags.map((t) => (
           <span key={t} className="tag">

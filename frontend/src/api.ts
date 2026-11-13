@@ -13,6 +13,8 @@ export interface Entry {
   prompt: string | null;
   response: string | null;
   updated_at: string;
+  /** Top-level folder in the repo, or null for files at the root. */
+  collection: string | null;
 }
 
 export interface CardState {

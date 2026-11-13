@@ -12,6 +12,9 @@ export interface LocalItem extends QueueItem {
   localDue: string;
   /** Position from the server, to keep new cards in file order. */
   order: number;
+  /** Random sort key for cards under review, kept across syncs so the order
+   * doesn't jump around mid-session. */
+  shuffle: number;
 }
 
 interface MemoDB extends DBSchema {
@@ -41,17 +44,26 @@ export async function replaceQueue(items: QueueItem[]) {
   // queue; don't show it again.
   const pending = new Set((await tx.objectStore('outbox').getAll()).map((r) => r.entry_id));
   const queue = tx.objectStore('queue');
+  const shuffles = new Map((await queue.getAll()).map((it) => [it.entry.id, it.shuffle]));
   await queue.clear();
   const now = new Date().toISOString();
   await Promise.all(
     items
       .filter((it) => !pending.has(it.entry.id))
-      .map((it, order) => queue.put({ ...it, localDue: it.state?.due ?? now, order })),
+      .map((it, order) =>
+        queue.put({
+          ...it,
+          localDue: it.state?.due ?? now,
+          order,
+          shuffle: shuffles.get(it.entry.id) ?? Math.random(),
+        }),
+      ),
   );
   await tx.done;
 }
 
-/** Items due by the device clock, oldest first; new cards after reviews. */
+/** Items due by the device clock: cards under review in random order, then
+ * new cards in file order. */
 export async function dueItems(now = new Date()): Promise<LocalItem[]> {
   const d = await db();
   const items = await d.getAllFromIndex(
@@ -62,7 +74,8 @@ export async function dueItems(now = new Date()): Promise<LocalItem[]> {
   return items.sort((a, b) => {
     const aNew = a.state === null ? 1 : 0;
     const bNew = b.state === null ? 1 : 0;
-    return aNew - bNew || a.localDue.localeCompare(b.localDue) || a.order - b.order;
+    if (aNew !== bNew) return aNew - bNew;
+    return aNew ? a.order - b.order : (a.shuffle ?? 0) - (b.shuffle ?? 0);
   });
 }
 

@@ -256,6 +256,7 @@ struct EntryRow {
     prompt: Option<String>,
     response: Option<String>,
     updated_at: DateTime<Utc>,
+    collection: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -270,6 +271,7 @@ struct EntryDto {
     prompt: Option<String>,
     response: Option<String>,
     updated_at: DateTime<Utc>,
+    collection: Option<String>,
 }
 
 impl TryFrom<EntryRow> for EntryDto {
@@ -286,6 +288,7 @@ impl TryFrom<EntryRow> for EntryDto {
             prompt: r.prompt,
             response: r.response,
             updated_at: r.updated_at,
+            collection: r.collection,
         })
     }
 }
@@ -343,7 +346,7 @@ impl From<&CardState> for StateDto {
 macro_rules! select_entry {
     ($where:literal) => {
         concat!(
-            "SELECT e.id, e.path, e.kind, e.title, e.tags, e.front_matter, e.body, e.prompt, e.response, e.updated_at ",
+            "SELECT e.id, e.path, e.kind, e.title, e.tags, e.front_matter, e.body, e.prompt, e.response, e.updated_at, e.collection ",
             "FROM entries e WHERE ",
             $where
         )
