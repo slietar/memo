@@ -96,16 +96,16 @@ export default function App() {
           ))}
         </nav>
         {status && (
-          <button className="sync-pill" onClick={() => void syncNow()} title="Sync now">
+          <button className="sync-pill" onClick={() => void syncNow()} title="Upload reviews now">
             {status.syncing
-              ? 'Syncing…'
+              ? 'Saving reviews…'
               : !status.online
-                ? `Offline${status.pending ? ` · ${status.pending} queued` : ''}`
+                ? `Offline${status.pending ? ` · ${status.pending} to upload` : ''}`
                 : status.error
-                  ? 'Sync error'
+                  ? 'Upload failed'
                   : status.pending
                     ? `${status.pending} to upload`
-                    : 'Synced'}
+                    : 'Reviews saved'}
           </button>
         )}
       </header>

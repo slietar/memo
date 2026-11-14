@@ -84,7 +84,7 @@ export function Settings({
       await api.putRepo({ url, branch: branch || null });
       setRepo(await api.generateSshKey());
       setPasting(false);
-      setMessage('Key generated. Add it to the repo on GitHub, then press Save and sync.');
+      setMessage('Key generated. Add it to the repo on GitHub, then press Save and fetch.');
     } catch (err) {
       setMessage((err as Error).message);
     } finally {
@@ -211,14 +211,14 @@ export function Settings({
             </label>
           )}
           <button className="primary" disabled={busy || !status.online}>
-            {busy ? 'Syncing…' : 'Save and sync'}
+            {busy ? 'Fetching…' : 'Save and fetch'}
           </button>
         </form>
         {message && <p className="message">{message}</p>}
         {repo && (
           <div className="muted small">
             {repo.last_synced_at && (
-              <p>Last synced {new Date(repo.last_synced_at).toLocaleString()}</p>
+              <p>Content last fetched from Git {new Date(repo.last_synced_at).toLocaleString()}</p>
             )}
             {repo.last_error && <p className="error">Last error: {repo.last_error}</p>}
             {repo.warnings.length > 0 && (
