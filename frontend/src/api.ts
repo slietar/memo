@@ -189,6 +189,8 @@ export const api = {
   pushUnsubscribe: (endpoint: string) =>
     request<unknown>('POST', '/push/unsubscribe', { endpoint }),
   pushTest: () => request<PushReport>('POST', '/push/test'),
+  pushStatus: (endpoint: string | null) =>
+    request<{ devices: number; this_device: boolean }>('POST', '/push/status', { endpoint }),
   repo: () => request<Repo | null>('GET', '/repo'),
   putRepo: (body: {
     url: string;

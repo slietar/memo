@@ -223,6 +223,7 @@ All routes are under `/api` and, except login, need `Authorization: Bearer <toke
 | GET | `/push/key` | VAPID public key for `pushManager.subscribe` |
 | POST | `/push/subscribe` | `PushSubscription.toJSON()` of this device |
 | POST | `/push/unsubscribe` | `{endpoint}` |
+| POST | `/push/status` | `{endpoint}` → `{this_device, devices}`: is this device registered |
 | POST | `/push/test` | notify every device now → `{sent, removed, failed}` |
 
 ## Next steps

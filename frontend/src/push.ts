@@ -84,6 +84,37 @@ export async function disablePush(): Promise<void> {
   await sub.unsubscribe();
 }
 
+export type DeviceState =
+  /** Subscribed here and registered with the server. */
+  | 'on'
+  | 'off'
+  /** The user (or the OS) denied permission; only system settings can undo it. */
+  | 'blocked'
+  | 'needs-install'
+  | 'unsupported';
+
+/**
+ * The real state of this device, checked with the server when online. A
+ * subscription the browser has but the server lost is registered again.
+ * `devices` is how many devices get reminders, or null when offline.
+ */
+export async function deviceStatus(): Promise<{ state: DeviceState; devices: number | null }> {
+  const support = pushSupport();
+  if (support !== 'supported') return { state: support, devices: null };
+  if (Notification.permission === 'denied') return { state: 'blocked', devices: null };
+  const sub = Notification.permission === 'granted' ? await currentSubscription() : null;
+  try {
+    let status = await api.pushStatus(sub?.endpoint ?? null);
+    if (sub && !status.this_device) {
+      await api.pushSubscribe(sub.toJSON());
+      status = await api.pushStatus(sub.endpoint);
+    }
+    return { state: status.this_device ? 'on' : 'off', devices: status.devices };
+  } catch {
+    return { state: sub ? 'on' : 'off', devices: null };
+  }
+}
+
 /**
  * Keeps the server's copy fresh: browsers may rotate subscriptions, and the
  * time zone changes when travelling. Called on app start.

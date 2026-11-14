@@ -443,6 +443,7 @@ pub fn router() -> Router<AppState> {
         .route("/push/subscribe", post(subscribe))
         .route("/push/unsubscribe", post(unsubscribe))
         .route("/push/test", post(test))
+        .route("/push/status", post(status))
 }
 
 async fn public_key(State(state): State<AppState>, _user: AuthUser) -> Json<Value> {
@@ -536,6 +537,40 @@ async fn unsubscribe(
         .execute(&state.db)
         .await?;
     Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct StatusIn {
+    /// This device's subscription endpoint, if the browser has one.
+    endpoint: Option<String>,
+}
+
+/// Whether this device's subscription is registered, and how many devices
+/// get reminders.
+async fn status(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<StatusIn>,
+) -> AppResult<Json<Value>> {
+    let devices: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM push_subscriptions WHERE user_id = ?")
+            .bind(user.id)
+            .fetch_one(&state.db)
+            .await?;
+    let this_device = match &body.endpoint {
+        Some(endpoint) => sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM push_subscriptions WHERE user_id = ? AND endpoint = ?",
+        )
+        .bind(user.id)
+        .bind(endpoint)
+        .fetch_optional(&state.db)
+        .await?
+        .is_some(),
+        None => false,
+    };
+    Ok(Json(
+        json!({ "devices": devices, "this_device": this_device }),
+    ))
 }
 
 /// Sends a notification with the current counts to every device now.

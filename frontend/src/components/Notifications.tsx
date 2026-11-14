@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, type Me } from '../api';
-import { currentSubscription, disablePush, enablePush, pushSupport, timeZone } from '../push';
+import { deviceStatus, disablePush, enablePush, timeZone, type DeviceState } from '../push';
 
 const toTime = (minutes: number) =>
   `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
@@ -9,9 +9,16 @@ const fromTime = (value: string) => {
   return h * 60 + m;
 };
 
+const STATUS: Record<DeviceState, { label: string; tone: 'on' | 'off' | 'warn' }> = {
+  on: { label: 'On for this device', tone: 'on' },
+  off: { label: 'Off on this device', tone: 'off' },
+  blocked: { label: 'Blocked on this device', tone: 'warn' },
+  'needs-install': { label: 'Needs the Home Screen app', tone: 'warn' },
+  unsupported: { label: 'Not available in this browser', tone: 'warn' },
+};
+
 export function Notifications({ me, online }: { me: Me; online: boolean }) {
-  const support = pushSupport();
-  const [subscribed, setSubscribed] = useState<boolean | null>(null);
+  const [device, setDevice] = useState<{ state: DeviceState; devices: number | null } | null>(null);
   const [threshold, setThreshold] = useState(me.notify_threshold);
   const [includeNew, setIncludeNew] = useState(me.notify_include_new);
   const [quiet, setQuiet] = useState(me.quiet_start !== me.quiet_end);
@@ -23,7 +30,7 @@ export function Notifications({ me, online }: { me: Me; online: boolean }) {
   const [message, setMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    void currentSubscription().then((s) => setSubscribed(s !== null));
+    void deviceStatus().then(setDevice);
   }, []);
 
   async function run(action: () => Promise<string | null>) {
@@ -34,14 +41,14 @@ export function Notifications({ me, online }: { me: Me; online: boolean }) {
     } catch (err) {
       setMessage((err as Error).message);
     } finally {
-      setSubscribed((await currentSubscription()) !== null);
+      setDevice(await deviceStatus());
       setBusy(false);
     }
   }
 
   const toggleDevice = () =>
     run(async () => {
-      if (subscribed) {
+      if (device?.state === 'on') {
         await disablePush();
         return 'Notifications turned off on this device.';
       }
@@ -80,25 +87,53 @@ export function Notifications({ me, online }: { me: Me; online: boolean }) {
         down. Cards you pressed Again on count as soon as they're back.
       </p>
 
-      {support === 'needs-install' && (
-        <p className="small">
-          On iPhone and iPad, notifications need Memo on the Home Screen (iOS 16.4 or later): tap
-          Share, then <strong>Add to Home Screen</strong>, and open Memo from there.
-        </p>
-      )}
-      {support === 'unsupported' && (
-        <p className="small">This browser can't receive push notifications.</p>
-      )}
-      {support === 'supported' && (
+      <div className={`push-status ${device ? STATUS[device.state].tone : 'off'}`} role="status">
+        <span className="dot" aria-hidden="true" />
+        <div>
+          <strong>{device ? STATUS[device.state].label : 'Checking…'}</strong>
+          {device?.state === 'on' && (
+            <div className="small">
+              You'll get a notification when {threshold} or more cards are due.
+            </div>
+          )}
+          {device?.state === 'off' && (
+            <div className="small">This device won't get notifications.</div>
+          )}
+          {device?.state === 'blocked' && (
+            <div className="small">
+              Notifications were declined for Memo. Allow them in the system settings (on iPhone:
+              Settings → Notifications → Memo), then come back here.
+            </div>
+          )}
+          {device?.state === 'needs-install' && (
+            <div className="small">
+              On iPhone and iPad, notifications need Memo on the Home Screen (iOS 16.4 or later):
+              tap Share, then <strong>Add to Home Screen</strong>, and open Memo from there.
+            </div>
+          )}
+          {device?.state === 'unsupported' && (
+            <div className="small">This browser can't receive push notifications.</div>
+          )}
+          {device?.devices != null && device.devices > 0 && (
+            <div className="small muted">
+              {device.devices === 1
+                ? '1 device on your account gets notifications.'
+                : `${device.devices} devices on your account get notifications.`}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {(device?.state === 'on' || device?.state === 'off') && (
         <div className="row">
           <button
-            className={subscribed ? '' : 'primary'}
-            disabled={busy || subscribed === null || !online}
+            className={device.state === 'on' ? '' : 'primary'}
+            disabled={busy || !online}
             onClick={() => void toggleDevice()}
           >
-            {subscribed ? 'Turn off on this device' : 'Turn on for this device'}
+            {device.state === 'on' ? 'Turn off on this device' : 'Turn on for this device'}
           </button>
-          {subscribed && (
+          {device.state === 'on' && (
             <button disabled={busy || !online} onClick={() => void test()}>
               Send a test
             </button>
