@@ -34,6 +34,17 @@ function decodeKey(base64url: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(raw, (c) => c.charCodeAt(0));
 }
 
+/** Rejects with `message` if `promise` hasn't settled after `ms`. */
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (v) => (clearTimeout(timer), resolve(v)),
+      (e) => (clearTimeout(timer), reject(e)),
+    );
+  });
+}
+
 const sameBytes = (a: Uint8Array, b: Uint8Array) =>
   a.length === b.length && a.every((x, i) => x === b[i]);
 
@@ -57,7 +68,15 @@ export async function enablePush(): Promise<void> {
         : 'Notifications were not allowed.',
     );
   }
-  const reg = await navigator.serviceWorker.ready;
+  // `ready` never settles when no service worker is registered, which is
+  // the case under `npm run dev` unless MEMO_DEV_SW=1 (see vite.config.ts).
+  const reg = await withTimeout(
+    navigator.serviceWorker.ready,
+    5000,
+    import.meta.env.DEV
+      ? 'No service worker in dev mode. Restart with MEMO_DEV_SW=1 npm run dev, or use the production build.'
+      : 'The service worker is not running. Reload Memo and try again.',
+  );
   const { public_key } = await api.pushKey();
   let sub = await reg.pushManager.getSubscription();
   // A subscription made with another server key can't be reused.
@@ -67,10 +86,17 @@ export async function enablePush(): Promise<void> {
     await sub.unsubscribe();
     sub = null;
   }
-  sub ??= await reg.pushManager.subscribe({
-    userVisibleOnly: true,
-    applicationServerKey: key,
-  });
+  sub ??= await withTimeout(
+    reg.pushManager
+      .subscribe({ userVisibleOnly: true, applicationServerKey: key })
+      .catch((e: Error) => {
+        // Brave turns push off unless "Use Google services for push
+        // messaging" is enabled in its privacy settings.
+        throw new Error(`The browser refused to subscribe: ${e.message}`);
+      }),
+    20000,
+    "The browser's push service didn't answer. Check the connection and try again.",
+  );
   await api.pushSubscribe(sub.toJSON());
   await api.updateMe({ notify_enabled: true, timezone: timeZone() });
 }

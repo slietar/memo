@@ -7,6 +7,9 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
+      // `MEMO_DEV_SW=1 npm run dev` also registers the service worker in
+      // development, to try notifications without a production build.
+      devOptions: { enabled: process.env.MEMO_DEV_SW === '1' },
       includeAssets: ['favicon.svg', 'apple-touch-icon.png'],
       manifest: {
         name: 'Memo',

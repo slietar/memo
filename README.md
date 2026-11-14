@@ -111,6 +111,10 @@ npm install
 npm run dev
 ```
 
+The dev server doesn't register the service worker, so notifications can't
+be turned on there. Use `MEMO_DEV_SW=1 npm run dev` to try them; `localhost`
+counts as a secure origin, so push works on it.
+
 Sign in, open **Settings**, enter your repo URL (and a token if it's private),
 and press **Save and fetch**.
 
