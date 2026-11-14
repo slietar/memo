@@ -12,13 +12,22 @@ self.addEventListener('push', (event) => {
   // Every push must show a notification: iOS revokes the subscription of
   // apps that receive pushes silently.
   event.waitUntil(
-    self.registration.showNotification(data.title || 'Memo', {
-      body: data.body || 'Cards are waiting for you.',
-      tag: data.tag || 'memo',
-      icon: '/pwa-192.png',
-      badge: '/pwa-192.png',
-      data: { url: data.url || '/?tab=review' },
-    }),
+    self.registration
+      .showNotification(data.title || 'Memo', {
+        body: data.body || 'Cards are waiting for you.',
+        tag: data.tag || 'memo',
+        // Alert again when replacing an earlier notification with the same
+        // tag; otherwise a second "Send a test" updates it silently.
+        renotify: true,
+        icon: '/pwa-192.png',
+        badge: '/pwa-192.png',
+        data: { url: data.url || '/?tab=review' },
+      })
+      .then(() => console.log('[memo] notification shown:', data.body))
+      .catch((e) => {
+        console.error('[memo] showNotification failed:', e);
+        throw e;
+      }),
   );
 });
 
