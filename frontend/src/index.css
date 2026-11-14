@@ -251,7 +251,6 @@ label {
 .update-banner {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 0.75rem;
   max-width: 680px;
   width: calc(100% - 2rem);
@@ -261,6 +260,10 @@ label {
   border-radius: var(--radius);
   background: var(--surface);
   font-size: 0.9rem;
+}
+
+.update-banner span {
+  margin-right: auto;
 }
 
 .update-banner button {

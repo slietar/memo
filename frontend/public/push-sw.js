@@ -47,3 +47,20 @@ self.addEventListener('notificationclick', (event) => {
     })(),
   );
 });
+
+// One-time migration. Versions before the update banner activated new
+// service workers immediately; from then on they wait for the user to tap
+// Reload. The first waiting-mode worker installed over an old one would
+// wait behind it forever (the old app has no banner), so that one worker
+// takes over immediately. Later ones find the marker and wait as intended.
+const PROMPT_MODE_MARKER = '/__memo/prompt-mode';
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    (async () => {
+      const cache = await caches.open('memo-meta');
+      if (await cache.match(PROMPT_MODE_MARKER)) return;
+      await cache.put(PROMPT_MODE_MARKER, new Response('1'));
+      await self.skipWaiting();
+    })(),
+  );
+});

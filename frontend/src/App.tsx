@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, getToken, setToken, UNAUTHORIZED_EVENT, type Me } from './api';
 import { clearAll } from './db';
 import { refreshPush } from './push';
-import { applyUpdate, onUpdateAvailable } from './update';
+import { applyUpdate, dismissUpdate, onUpdateAvailable } from './update';
 import { startAutoSync, subscribe, syncNow, type SyncStatus } from './sync';
 import { Library } from './components/Library';
 import { Login } from './components/Login';
@@ -127,6 +127,11 @@ export default function App() {
           >
             {updating ? 'Updating…' : 'Reload'}
           </button>
+          {!updating && (
+            <button className="link" onClick={dismissUpdate}>
+              Later
+            </button>
+          )}
         </div>
       )}
 
