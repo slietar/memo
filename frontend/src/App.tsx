@@ -134,7 +134,15 @@ export default function App() {
         {tab === 'review' && <Review syncing={status?.syncing ?? false} />}
         {tab === 'library' && <Library />}
         {tab === 'settings' && me && status && (
-          <Settings me={me} status={status} onLogout={() => void signOut()} />
+          <Settings
+            me={me}
+            status={status}
+            onMeChange={(m) => {
+              setMe(m);
+              localStorage.setItem(ME_KEY, JSON.stringify(m));
+            }}
+            onLogout={() => void signOut()}
+          />
         )}
       </main>
     </div>

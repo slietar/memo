@@ -12,10 +12,13 @@ function isSshUrl(url: string) {
 export function Settings({
   me,
   status,
+  onMeChange,
   onLogout,
 }: {
   me: Me;
   status: SyncStatus;
+  /** Saved settings, so the page doesn't reopen with the values it had at sign-in. */
+  onMeChange: (me: Me) => void;
   onLogout: () => void;
 }) {
   const [repo, setRepo] = useState<Repo | null>(null);
@@ -106,6 +109,7 @@ export function Settings({
 
   async function saveScheduling() {
     await api.updateMe({ new_per_day: newPerDay, desired_retention: retention });
+    onMeChange(await api.me());
     setMessage('Saved.');
     await syncNow();
   }
@@ -265,7 +269,7 @@ export function Settings({
         </button>
       </section>
 
-      <Notifications me={me} online={status.online} />
+      <Notifications me={me} online={status.online} onMeChange={onMeChange} />
 
       <section>
         <h2>Account</h2>

@@ -17,7 +17,15 @@ const STATUS: Record<DeviceState, { label: string; tone: 'on' | 'off' | 'warn' }
   unsupported: { label: 'Not available in this browser', tone: 'warn' },
 };
 
-export function Notifications({ me, online }: { me: Me; online: boolean }) {
+export function Notifications({
+  me,
+  online,
+  onMeChange,
+}: {
+  me: Me;
+  online: boolean;
+  onMeChange: (me: Me) => void;
+}) {
   const [device, setDevice] = useState<{ state: DeviceState; devices: number | null } | null>(null);
   const [threshold, setThreshold] = useState(me.notify_threshold);
   const [includeNew, setIncludeNew] = useState(me.notify_include_new);
@@ -42,6 +50,8 @@ export function Notifications({ me, online }: { me: Me; online: boolean }) {
       setMessage((err as Error).message);
     } finally {
       setDevice(await deviceStatus());
+      // Turning a device on also saves the time zone; keep the app's copy fresh.
+      await api.me().then(onMeChange, () => {});
       setBusy(false);
     }
   }
