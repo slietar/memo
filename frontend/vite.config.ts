@@ -32,6 +32,11 @@ export default defineConfig({
         navigateFallbackDenylist: [/^\/api\//],
         // Web Push: `push` and `notificationclick` handlers.
         importScripts: ['push-sw.js'],
+        // Bundle Workbox into sw.js. Otherwise sw.js loads it as a separate
+        // module and runs everything (importScripts included) in a promise
+        // callback, after the worker's first evaluation, which browsers
+        // reject: push-sw.js never loaded and pushes showed nothing.
+        inlineWorkboxRuntime: true,
       },
     }),
   ],
