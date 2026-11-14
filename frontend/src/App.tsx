@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, getToken, setToken, UNAUTHORIZED_EVENT, type Me } from './api';
 import { clearAll } from './db';
 import { refreshPush } from './push';
+import { applyUpdate, onUpdateAvailable } from './update';
 import { startAutoSync, subscribe, syncNow, type SyncStatus } from './sync';
 import { Library } from './components/Library';
 import { Login } from './components/Login';
@@ -38,6 +39,8 @@ export default function App() {
   const [me, setMe] = useState<Me | null>(cachedMe);
   const [tab, setTab] = useState<Tab>(initialTab);
   const [status, setStatus] = useState<SyncStatus | null>(null);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [updating, setUpdating] = useState(false);
 
   async function signOut(callServer = true) {
     if (callServer) await api.logout().catch(() => {});
@@ -49,6 +52,7 @@ export default function App() {
   }
 
   useEffect(() => subscribe(setStatus), []);
+  useEffect(() => onUpdateAvailable(setUpdateAvailable), []);
 
   // Tapping a notification while Memo is open: the service worker asks us
   // to switch tabs instead of opening a second window.
@@ -109,6 +113,22 @@ export default function App() {
           </button>
         )}
       </header>
+
+      {updateAvailable && (
+        <div className="update-banner" role="status">
+          <span>A new version of Memo is available.</span>
+          <button
+            className="primary"
+            disabled={updating}
+            onClick={() => {
+              setUpdating(true);
+              void applyUpdate();
+            }}
+          >
+            {updating ? 'Updating…' : 'Reload'}
+          </button>
+        </div>
+      )}
 
       <main>
         {tab === 'review' && <Review syncing={status?.syncing ?? false} />}

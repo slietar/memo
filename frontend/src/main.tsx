@@ -1,12 +1,11 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { registerSW } from 'virtual:pwa-register';
 import './index.css';
 import App from './App.tsx';
 
-// Precache the app shell so it opens with no connection. New versions
-// activate on the next launch.
-registerSW({ immediate: true });
+// Registers the service worker, which precaches the app shell so it opens
+// with no connection, and watches for new versions.
+import './update';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

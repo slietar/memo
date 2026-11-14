@@ -6,7 +6,8 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
-      registerType: 'autoUpdate',
+      // New versions wait until the user taps Reload (see src/update.ts).
+      registerType: 'prompt',
       // `MEMO_DEV_SW=1 npm run dev` also registers the service worker in
       // development, to try notifications without a production build.
       devOptions: { enabled: process.env.MEMO_DEV_SW === '1' },

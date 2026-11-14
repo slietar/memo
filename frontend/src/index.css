@@ -248,6 +248,26 @@ label {
   color: var(--muted);
 }
 
+.update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  max-width: 680px;
+  width: calc(100% - 2rem);
+  margin: 0.5rem auto 0.75rem;
+  padding: 0.5rem 0.5rem 0.5rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: 0.9rem;
+}
+
+.update-banner button {
+  flex: none;
+  padding: 0.35rem 0.9rem;
+}
+
 main {
   flex: 1;
   width: 100%;
