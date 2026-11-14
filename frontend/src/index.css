@@ -821,19 +821,15 @@ kbd {
   }
 
   /* Settings: two columns. */
+  /* Settings: masonry. Sections flow down two columns and keep their own
+     height, so a tall one doesn't leave holes next to short ones. */
   .settings {
-    display: grid;
-    grid-template-columns: 3fr 2fr;
-    grid-template-rows: auto 1fr;
-    gap: 1.25rem;
-    align-items: start;
+    columns: 2;
+    column-gap: 1.25rem;
   }
 
   .settings section {
-    margin-bottom: 0;
-  }
-
-  .settings section:first-child {
-    grid-row: span 2;
+    break-inside: avoid;
+    margin-bottom: 1.25rem;
   }
 }
