@@ -26,6 +26,8 @@ export default defineConfig({
         // The API is never cached by the service worker: review data lives
         // in IndexedDB (see src/db.ts) and is synced explicitly.
         navigateFallbackDenylist: [/^\/api\//],
+        // Web Push: `push` and `notificationclick` handlers.
+        importScripts: ['push-sw.js'],
       },
     }),
   ],

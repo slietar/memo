@@ -28,6 +28,7 @@ pub fn router() -> Router<AppState> {
         .route("/review/queue", get(review_queue))
         .route("/review/sync", post(review_sync))
         .route("/stats", get(stats))
+        .merge(crate::push::router())
 }
 
 // ---------------------------------------------------------------- auth
@@ -69,6 +70,12 @@ async fn me(user: AuthUser) -> Json<Value> {
         "username": user.username,
         "desired_retention": user.desired_retention,
         "new_per_day": user.new_per_day,
+        "notify_enabled": user.notify_enabled,
+        "notify_threshold": user.notify_threshold,
+        "notify_include_new": user.notify_include_new,
+        "quiet_start": user.quiet_start,
+        "quiet_end": user.quiet_end,
+        "timezone": user.timezone,
     }))
 }
 
@@ -76,6 +83,14 @@ async fn me(user: AuthUser) -> Json<Value> {
 struct UpdateMe {
     desired_retention: Option<f64>,
     new_per_day: Option<i64>,
+    notify_enabled: Option<bool>,
+    notify_threshold: Option<i64>,
+    notify_include_new: Option<bool>,
+    /// Minutes after local midnight; equal start and end turn quiet hours off.
+    quiet_start: Option<i64>,
+    quiet_end: Option<i64>,
+    /// IANA time zone, e.g. "Europe/Paris".
+    timezone: Option<String>,
 }
 
 async fn update_me(
@@ -96,11 +111,48 @@ async fn update_me(
             "new_per_day must be between 0 and 1000".into(),
         ));
     }
+    if body
+        .notify_threshold
+        .is_some_and(|n| !(1..=10_000).contains(&n))
+    {
+        return Err(AppError::BadRequest(
+            "notify_threshold must be between 1 and 10000".into(),
+        ));
+    }
+    if [body.quiet_start, body.quiet_end]
+        .iter()
+        .flatten()
+        .any(|m| !(0..1440).contains(m))
+    {
+        return Err(AppError::BadRequest(
+            "quiet hours are minutes after midnight (0-1439)".into(),
+        ));
+    }
+    if let Some(tz) = &body.timezone
+        && tz.parse::<chrono_tz::Tz>().is_err()
+    {
+        return Err(AppError::BadRequest(format!("unknown time zone `{tz}`")));
+    }
     sqlx::query(
-        "UPDATE users SET desired_retention = COALESCE(?, desired_retention), new_per_day = COALESCE(?, new_per_day) WHERE id = ?",
+        r#"UPDATE users SET
+             desired_retention = COALESCE(?, desired_retention),
+             new_per_day = COALESCE(?, new_per_day),
+             notify_enabled = COALESCE(?, notify_enabled),
+             notify_threshold = COALESCE(?, notify_threshold),
+             notify_include_new = COALESCE(?, notify_include_new),
+             quiet_start = COALESCE(?, quiet_start),
+             quiet_end = COALESCE(?, quiet_end),
+             timezone = COALESCE(?, timezone)
+           WHERE id = ?"#,
     )
     .bind(body.desired_retention)
     .bind(body.new_per_day)
+    .bind(body.notify_enabled)
+    .bind(body.notify_threshold)
+    .bind(body.notify_include_new)
+    .bind(body.quiet_start)
+    .bind(body.quiet_end)
+    .bind(&body.timezone)
     .bind(user.id)
     .execute(&state.db)
     .await?;

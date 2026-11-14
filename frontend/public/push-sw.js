@@ -1,0 +1,40 @@
+// Push handlers, loaded into the generated Workbox service worker through
+// `workbox.importScripts` in vite.config.ts. The server sends JSON:
+// {title, body, url, tag} (see backend/src/push.rs).
+
+self.addEventListener('push', (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = { body: event.data ? event.data.text() : '' };
+  }
+  // Every push must show a notification: iOS revokes the subscription of
+  // apps that receive pushes silently.
+  event.waitUntil(
+    self.registration.showNotification(data.title || 'Memo', {
+      body: data.body || 'Cards are waiting for you.',
+      tag: data.tag || 'memo',
+      icon: '/pwa-192.png',
+      badge: '/pwa-192.png',
+      data: { url: data.url || '/?tab=review' },
+    }),
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = new URL(event.notification.data?.url || '/?tab=review', self.location.origin);
+  event.waitUntil(
+    (async () => {
+      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const open = windows.find((c) => new URL(c.url).origin === url.origin);
+      if (open) {
+        // The app switches tabs itself, without reloading (see App.tsx).
+        open.postMessage({ type: 'memo:open', tab: url.searchParams.get('tab') || 'review' });
+        return open.focus();
+      }
+      return self.clients.openWindow(url.href);
+    })(),
+  );
+});

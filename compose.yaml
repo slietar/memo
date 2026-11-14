@@ -18,6 +18,8 @@ services:
       - memo-data:/data
     environment:
       MEMO_SYNC_INTERVAL_MINUTES: "30"
+      # Contact sent to push services with notifications.
+      MEMO_VAPID_SUBJECT: https://${MEMO_DOMAIN:?set MEMO_DOMAIN in .env}
 
   caddy:
     image: caddy:2

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, type Me, type Repo } from '../api';
 import { syncNow, type SyncStatus } from '../sync';
+import { Notifications } from './Notifications';
 
 /** `git@host:path` or `ssh://...` */
 function isSshUrl(url: string) {
@@ -263,6 +264,8 @@ export function Settings({
           Save
         </button>
       </section>
+
+      <Notifications me={me} online={status.online} />
 
       <section>
         <h2>Account</h2>

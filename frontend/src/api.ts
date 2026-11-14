@@ -67,6 +67,24 @@ export interface Me {
   username: string;
   desired_retention: number;
   new_per_day: number;
+  /** Backlog reminders: ping once this many cards are due. */
+  notify_enabled: boolean;
+  notify_threshold: number;
+  /** Whether new cards left in today's quota count toward the threshold. */
+  notify_include_new: boolean;
+  /** Quiet hours, minutes after local midnight. Equal values: none. */
+  quiet_start: number;
+  quiet_end: number;
+  /** IANA time zone, e.g. "Europe/Paris". */
+  timezone: string;
+}
+
+export type MePatch = Partial<Omit<Me, 'id' | 'username'>>;
+
+export interface PushReport {
+  sent: number;
+  removed: number;
+  failed: string[];
 }
 
 export interface Repo {
@@ -164,8 +182,13 @@ export const api = {
     request<{ token: string }>('POST', '/auth/login', { username, password }),
   logout: () => request<unknown>('POST', '/auth/logout'),
   me: () => request<Me>('GET', '/me'),
-  updateMe: (patch: Partial<Pick<Me, 'desired_retention' | 'new_per_day'>>) =>
-    request<unknown>('PATCH', '/me', patch),
+  updateMe: (patch: MePatch) => request<unknown>('PATCH', '/me', patch),
+  pushKey: () => request<{ public_key: string }>('GET', '/push/key'),
+  pushSubscribe: (subscription: PushSubscriptionJSON) =>
+    request<unknown>('POST', '/push/subscribe', subscription),
+  pushUnsubscribe: (endpoint: string) =>
+    request<unknown>('POST', '/push/unsubscribe', { endpoint }),
+  pushTest: () => request<PushReport>('POST', '/push/test'),
   repo: () => request<Repo | null>('GET', '/repo'),
   putRepo: (body: {
     url: string;

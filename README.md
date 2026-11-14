@@ -23,6 +23,27 @@ examples/   A sample content repo
   them when a connection comes back. Replays are idempotent, and the server
   recomputes the schedule.
 
+### Notifications
+
+Memo can send Web Push notifications once enough cards are due. Turn them on
+per device in **Settings → Notifications**, and set the threshold there.
+
+- **Backlog threshold.** One ping when the number of due cards reaches N,
+  then nothing until it drops below N again (you reviewed), with one more
+  nudge a day if the backlog is left alone. Cards rated *Again* count as soon
+  as they're back, 10 minutes later.
+- **New cards** only count if *Count new cards too* is on. They are always
+  available up to the daily quota, so counting them by default would trip the
+  threshold every morning.
+- **No ping** during quiet hours (default 22:00 to 08:00 in the device's time
+  zone; a crossing at night is delivered when they end) or within 15 minutes
+  of a review, so it never interrupts a session.
+- The server keeps the schedule, so it decides on its own: a background task
+  checks every minute. Its VAPID key is generated on first start and stored in
+  the DB; replacing the DB means devices must turn notifications on again.
+- iPhone and iPad need Memo added to the Home Screen (iOS 16.4 or later);
+  Safari tabs can't receive push.
+
 ### Entry format
 
 ```markdown
@@ -116,6 +137,7 @@ Configuration (flags or env vars):
 | `MEMO_LISTEN` | `127.0.0.1:3000` | |
 | `MEMO_STATIC_DIR` | none | Built frontend to serve at `/` |
 | `MEMO_SYNC_INTERVAL_MINUTES` | `30` | Background re-sync of every repo, `0` to disable |
+| `MEMO_VAPID_SUBJECT` | `https://github.com/slietar/memo` | Contact URL (`mailto:` or `https:`) sent to push services; Apple rejects `localhost` |
 
 User management is from the CLI: `memo-server user add|passwd|list`, and
 `memo-server sync <user>` to sync one repo by hand.
@@ -187,7 +209,7 @@ All routes are under `/api` and, except login, need `Authorization: Bearer <toke
 |---|---|---|
 | POST | `/auth/login` | `{username, password}` → `{token}` |
 | POST | `/auth/logout` | |
-| GET / PATCH | `/me` | profile, `desired_retention`, `new_per_day` |
+| GET / PATCH | `/me` | profile, `desired_retention`, `new_per_day`, notification settings (`notify_enabled`, `notify_threshold`, `notify_include_new`, `quiet_start`, `quiet_end` in minutes, `timezone`) |
 | GET / PUT | `/repo` | `{url, branch?, access_token?, ssh_private_key?}`; omit a secret to keep it, `null` removes it |
 | POST | `/repo/ssh-key` | generate a new Ed25519 deploy key; returns the repo with `ssh_public_key` |
 | POST | `/repo/sync` | fetch and re-import now |
@@ -198,6 +220,10 @@ All routes are under `/api` and, except login, need `Authorization: Bearer <toke
 | GET | `/review/queue?horizon_hours=24&day_start=` | due and new items, each with interval previews |
 | POST | `/review/sync` | `{reviews: [{id, entry_id, rating 1-4, reviewed_at}]}` |
 | GET | `/stats` | counts |
+| GET | `/push/key` | VAPID public key for `pushManager.subscribe` |
+| POST | `/push/subscribe` | `PushSubscription.toJSON()` of this device |
+| POST | `/push/unsubscribe` | `{endpoint}` |
+| POST | `/push/test` | notify every device now → `{sent, removed, failed}` |
 
 ## Next steps
 

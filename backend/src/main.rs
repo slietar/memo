@@ -3,6 +3,7 @@ mod auth;
 mod entry;
 mod error;
 mod git;
+mod push;
 mod scheduler;
 mod sshkey;
 mod state;
@@ -30,6 +31,16 @@ struct Cli {
     /// Where the SQLite database and repo mirrors live.
     #[arg(long, env = "MEMO_DATA_DIR", default_value = "./data", global = true)]
     data_dir: PathBuf,
+
+    /// Contact sent to push services with every notification (VAPID `sub`):
+    /// a `mailto:` or `https:` URL. Apple rejects placeholder domains.
+    #[arg(
+        long,
+        env = "MEMO_VAPID_SUBJECT",
+        default_value = "https://github.com/slietar/memo",
+        global = true
+    )]
+    vapid_subject: String,
 
     #[command(subcommand)]
     command: Command,
@@ -80,7 +91,8 @@ async fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(&cli.data_dir)
         .with_context(|| format!("creating {}", cli.data_dir.display()))?;
     let db = open_db(&cli.data_dir).await?;
-    let state = AppState::new(db, cli.data_dir.clone());
+    let push = push::Push::load(&db, cli.vapid_subject.clone()).await?;
+    let state = AppState::new(db, cli.data_dir.clone(), push);
 
     match cli.command {
         Command::Serve {
@@ -94,6 +106,7 @@ async fn main() -> anyhow::Result<()> {
                     std::time::Duration::from_secs(sync_interval_minutes * 60),
                 );
             }
+            push::spawn_notifier(state.clone());
             let mut app = Router::new().nest("/api", api::router());
             if let Some(dir) = static_dir {
                 // SPA: unknown paths fall back to index.html.

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, getToken, setToken, UNAUTHORIZED_EVENT, type Me } from './api';
 import { clearAll } from './db';
+import { refreshPush } from './push';
 import { startAutoSync, subscribe, syncNow, type SyncStatus } from './sync';
 import { Library } from './components/Library';
 import { Login } from './components/Login';
@@ -10,6 +11,19 @@ import { Settings } from './components/Settings';
 type Tab = 'review' | 'library' | 'settings';
 
 const ME_KEY = 'memo.me';
+const TABS: Tab[] = ['review', 'library', 'settings'];
+
+/** `?tab=review` (from a notification) picks the tab once, then is dropped. */
+function initialTab(): Tab {
+  const params = new URLSearchParams(location.search);
+  const tab = params.get('tab') as Tab | null;
+  if (tab) {
+    params.delete('tab');
+    const qs = params.toString();
+    history.replaceState(null, '', location.pathname + (qs ? `?${qs}` : '') + location.hash);
+  }
+  return tab && TABS.includes(tab) ? tab : 'review';
+}
 
 function cachedMe(): Me | null {
   try {
@@ -22,7 +36,7 @@ function cachedMe(): Me | null {
 export default function App() {
   const [signedIn, setSignedIn] = useState(() => getToken() !== null);
   const [me, setMe] = useState<Me | null>(cachedMe);
-  const [tab, setTab] = useState<Tab>('review');
+  const [tab, setTab] = useState<Tab>(initialTab);
   const [status, setStatus] = useState<SyncStatus | null>(null);
 
   async function signOut(callServer = true) {
@@ -35,6 +49,17 @@ export default function App() {
   }
 
   useEffect(() => subscribe(setStatus), []);
+
+  // Tapping a notification while Memo is open: the service worker asks us
+  // to switch tabs instead of opening a second window.
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    const onMessage = (e: MessageEvent) => {
+      if (e.data?.type === 'memo:open' && TABS.includes(e.data.tab)) setTab(e.data.tab);
+    };
+    navigator.serviceWorker.addEventListener('message', onMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage);
+  }, []);
 
   useEffect(() => {
     const onUnauthorized = () => void signOut(false);
@@ -49,6 +74,7 @@ export default function App() {
       .then((m) => {
         setMe(m);
         localStorage.setItem(ME_KEY, JSON.stringify(m));
+        void refreshPush(m.timezone).catch(() => {});
       })
       .catch(() => {
         /* offline: keep the cached profile */
@@ -63,7 +89,7 @@ export default function App() {
       <header className="topbar">
         <span className="brand">Memo</span>
         <nav className="tabbar">
-          {(['review', 'library', 'settings'] as Tab[]).map((t) => (
+          {TABS.map((t) => (
             <button key={t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>
               {t[0].toUpperCase() + t.slice(1)}
             </button>
