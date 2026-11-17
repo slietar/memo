@@ -119,7 +119,6 @@ export function Library() {
               <div className="muted small">
                 {e.collection && `${e.collection} · `}
                 {e.kind} · {e.due ? `due ${new Date(e.due).toLocaleDateString()}` : 'new'}
-                {e.tags.length > 0 && ` · ${e.tags.map((t) => `#${t}`).join(' ')}`}
               </div>
             </li>
           ))}
