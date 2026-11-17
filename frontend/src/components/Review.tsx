@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { Rating } from '../api';
+import { api, type Rating } from '../api';
 import * as store from '../db';
 import { refreshPending, syncNow } from '../sync';
 import { Markdown } from './Markdown';
+import { faces } from '../faces';
+import { Practice } from './Practice';
 
 const RATINGS: {
   rating: Rating;
@@ -50,20 +52,30 @@ function formatInterval(days: number) {
   return `${(days / 365).toFixed(1)}y`;
 }
 
-/** Notes show their title up front; don't repeat it when revealing the body. */
-function stripTitle(body: string, title: string) {
-  const [first, ...rest] = body.split('\n');
-  return first.trim() === `# ${title}` ? rest.join('\n').trim() : body;
-}
-
 export function Review({ syncing }: { syncing: boolean }) {
   const [items, setItems] = useState<store.LocalItem[] | null>(null);
   const [revealed, setRevealed] = useState(false);
   const [doneToday, setDoneToday] = useState(0);
   const [filter, setFilterState] = useState<Filter>(loadFilter);
+  // Random extra cards once the real review is done. Not saved: a reload goes
+  // back to the real review.
+  const [practising, setPractising] = useState(false);
+  // Every enabled collection, so practice can pick one with nothing due.
+  const [allCollections, setAllCollections] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!practising) return;
+    api
+      .collections()
+      .then((r) => setAllCollections(r.collections.filter((c) => c.enabled).map((c) => c.name)))
+      .catch(() => {});
+  }, [practising]);
 
   function setFilter(f: Partial<Filter>) {
     const next = { ...filter, ...f };
+    // Switching collection keeps practising there; anything else is a way back
+    // to the real review.
+    if (f.mode !== undefined || f.collection === undefined) setPractising(false);
     setFilterState(next);
     setRevealed(false);
     try {
@@ -105,7 +117,7 @@ export function Review({ syncing }: { syncing: boolean }) {
     [inCollection, filter.mode],
   );
   // Collections with something to do now, plus the selected one so the picker
-  // never loses it.
+  // never loses it. While practising, every enabled collection.
   const collections = useMemo(() => {
     const byName = new Map<string, number>();
     for (const it of items ?? []) {
@@ -113,8 +125,9 @@ export function Review({ syncing }: { syncing: boolean }) {
       if (c) byName.set(c, (byName.get(c) ?? 0) + 1);
     }
     if (filter.collection && !byName.has(filter.collection)) byName.set(filter.collection, 0);
+    if (practising) for (const c of allCollections) if (!byName.has(c)) byName.set(c, 0);
     return [...byName].sort(([a], [b]) => a.localeCompare(b));
-  }, [items, filter.collection]);
+  }, [items, filter.collection, practising, allCollections]);
 
   const current = visible?.[0];
 
@@ -143,7 +156,12 @@ export function Review({ syncing }: { syncing: boolean }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!current || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement)
+      if (
+        practising ||
+        !current ||
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLSelectElement
+      )
         return;
       if (!revealed && (e.key === ' ' || e.key === 'Enter')) {
         e.preventDefault();
@@ -154,7 +172,7 @@ export function Review({ syncing }: { syncing: boolean }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [current, revealed, rate]);
+  }, [practising, current, revealed, rate]);
 
   if (items === null || visible === null) return <div className="empty">Loading…</div>;
 
@@ -189,6 +207,28 @@ export function Review({ syncing }: { syncing: boolean }) {
     </div>
   );
 
+  if (practising) {
+    const due = inCollection ?? [];
+    return (
+      <div className="review">
+        {toolbar}
+        {due.length > 0 && (
+          <div className="practice-due">
+            {due.length} {due.length === 1 ? 'card is' : 'cards are'} due again.{' '}
+            <button className="link" onClick={() => setPractising(false)}>
+              Back to review
+            </button>
+          </div>
+        )}
+        <Practice
+          key={filter.collection}
+          collection={filter.collection}
+          onExit={() => setPractising(false)}
+        />
+      </div>
+    );
+  }
+
   if (!current) {
     return (
       <div className="review">
@@ -202,20 +242,28 @@ export function Review({ syncing }: { syncing: boolean }) {
               ? `${items.length} ${items.length === 1 ? 'card is' : 'cards are'} hidden by this filter.`
               : doneToday === 0 && 'Nothing is due right now.'}
           </p>
-          {filtered && items.length > 0 && (
-            <button onClick={() => setFilter({ collection: '', mode: 'all' })}>
-              Show everything
+          <div className="empty-actions">
+            <button className="primary" onClick={() => setPractising(true)}>
+              Keep reviewing
             </button>
-          )}
+            {filtered && items.length > 0 && (
+              <button onClick={() => setFilter({ collection: '', mode: 'all' })}>
+                Show everything
+              </button>
+            )}
+          </div>
+          <p className="hint">
+            Random cards you've seen before
+            {filter.collection ? ` from ${filter.collection}` : ''}. They won't change your
+            schedule.
+          </p>
         </div>
       </div>
     );
   }
 
   const { entry, previews, state } = current;
-  const isCard = entry.kind === 'card';
-  const front = isCard ? (entry.prompt ?? '') : `# ${entry.title}`;
-  const back = isCard ? entry.response : stripTitle(entry.body, entry.title);
+  const { isCard, front, back } = faces(entry);
 
   return (
     <div className="review">

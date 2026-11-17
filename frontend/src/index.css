@@ -448,6 +448,42 @@ main {
   margin: 0.5rem 0 0.25rem;
 }
 
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: center;
+  margin-top: 1rem;
+}
+
+.empty .hint {
+  font-size: 0.85rem;
+  margin-top: 0.75rem;
+}
+
+/* ---------- practice */
+
+.badge-practice {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.meta-end {
+  margin-left: auto;
+}
+
+.ratings.ratings-practice {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.practice-due {
+  font-size: 0.85rem;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.5rem 0.75rem;
+}
+
 /* ---------- markdown */
 
 .markdown > :first-child {
