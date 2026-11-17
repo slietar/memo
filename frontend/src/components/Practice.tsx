@@ -165,11 +165,6 @@ export function Practice({
         <span className="badge badge-practice" title="These reviews don't change your schedule">
           practice
         </span>
-        {shown.tags.map((t) => (
-          <span key={t} className="tag">
-            #{t}
-          </span>
-        ))}
         <button className="link meta-end" onClick={onExit}>
           Stop
         </button>

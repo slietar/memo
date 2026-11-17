@@ -271,11 +271,6 @@ export function Review({ syncing }: { syncing: boolean }) {
       <div className="review-meta">
         <span>{visible.length} left</span>
         <span className={`badge ${state ? '' : 'badge-new'}`}>{state ? entry.kind : 'new'}</span>
-        {entry.tags.map((t) => (
-          <span key={t} className="tag">
-            #{t}
-          </span>
-        ))}
       </div>
 
       <article className="card" onClick={() => !revealed && setRevealed(true)}>
