@@ -43,7 +43,6 @@ export interface QueueItem {
 export interface Queue {
   generated_at: string;
   horizon: string;
-  new_remaining_today: number;
   items: QueueItem[];
 }
 
@@ -66,12 +65,9 @@ export interface Me {
   id: number;
   username: string;
   desired_retention: number;
-  new_per_day: number;
   /** Backlog reminders: ping once this many cards are due. */
   notify_enabled: boolean;
   notify_threshold: number;
-  /** Whether new cards left in today's quota count toward the threshold. */
-  notify_include_new: boolean;
   /** Quiet hours, minutes after local midnight. Equal values: none. */
   quiet_start: number;
   quiet_end: number;
@@ -211,11 +207,8 @@ export const api = {
   },
   entry: (id: string) =>
     request<{ entry: Entry; state: CardState | null }>('GET', `/entries/${encodeURIComponent(id)}`),
-  queue: (dayStart: Date, horizonHours = 24) =>
-    request<Queue>(
-      'GET',
-      `/review/queue?horizon_hours=${horizonHours}&day_start=${encodeURIComponent(dayStart.toISOString())}`,
-    ),
+  queue: (horizonHours = 24) =>
+    request<Queue>('GET', `/review/queue?horizon_hours=${horizonHours}`),
   syncReviews: (reviews: ReviewIn[]) =>
     request<ReviewSyncResult>('POST', '/review/sync', { reviews }),
   stats: () => request<Stats>('GET', '/stats'),

@@ -31,7 +31,6 @@ export function Settings({
   const isSsh = isSshUrl(url);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const [newPerDay, setNewPerDay] = useState(me.new_per_day);
   const [retention, setRetention] = useState(me.desired_retention);
 
   useEffect(() => {
@@ -108,7 +107,7 @@ export function Settings({
   }
 
   async function saveScheduling() {
-    await api.updateMe({ new_per_day: newPerDay, desired_retention: retention });
+    await api.updateMe({ desired_retention: retention });
     onMeChange(await api.me());
     setMessage('Saved.');
     await syncNow();
@@ -243,16 +242,6 @@ export function Settings({
 
       <section>
         <h2>Scheduling</h2>
-        <label>
-          New entries per day
-          <input
-            type="number"
-            min={0}
-            max={1000}
-            value={newPerDay}
-            onChange={(e) => setNewPerDay(Number(e.target.value))}
-          />
-        </label>
         <label>
           Target retention: {Math.round(retention * 100)}%
           <input

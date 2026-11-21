@@ -28,7 +28,6 @@ export function Notifications({
 }) {
   const [device, setDevice] = useState<{ state: DeviceState; devices: number | null } | null>(null);
   const [threshold, setThreshold] = useState(me.notify_threshold);
-  const [includeNew, setIncludeNew] = useState(me.notify_include_new);
   const [quiet, setQuiet] = useState(me.quiet_start !== me.quiet_end);
   const [quietStart, setQuietStart] = useState(
     me.quiet_start === me.quiet_end ? 1320 : me.quiet_start,
@@ -70,7 +69,6 @@ export function Notifications({
     run(async () => {
       await api.updateMe({
         notify_threshold: threshold,
-        notify_include_new: includeNew,
         quiet_start: quiet ? quietStart : 0,
         quiet_end: quiet ? quietEnd : 0,
         timezone: timeZone(),
@@ -161,21 +159,6 @@ export function Notifications({
             value={threshold}
             onChange={(e) => setThreshold(Math.max(1, Number(e.target.value)))}
           />
-        </label>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={includeNew}
-            onChange={(e) => setIncludeNew(e.target.checked)}
-          />
-          <span>
-            Count new cards too
-            <span className="muted small">
-              {' '}
-              (today's remaining new cards; off means only reviews of cards you've seen count, so
-              unseen cards alone never trigger a ping)
-            </span>
-          </span>
         </label>
         <label className="check">
           <input type="checkbox" checked={quiet} onChange={(e) => setQuiet(e.target.checked)} />

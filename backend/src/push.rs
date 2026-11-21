@@ -6,9 +6,8 @@
 //! threshold, then nothing until it drops below again (the user reviewed),
 //! apart from a nudge every `REPEAT_AFTER` if the backlog is left alone.
 //! Relearning cards ("Again", back in 10 minutes) count like any other due
-//! card. New cards only count when the user opts in, because they are always
-//! available up to the daily quota and would otherwise trip the threshold
-//! every morning. No ping during quiet hours (one crossing during the night
+//! card. New cards never count: they are only learned when the user chooses
+//! to, from the "New" tab. No ping during quiet hours (one crossing during the night
 //! is delivered when they end) or while the user is mid-session.
 
 use axum::extract::State;
@@ -17,7 +16,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-use chrono::{DateTime, Duration, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -219,44 +218,20 @@ pub async fn send_to_user(
 
 // ---------------------------------------------------------------- reminder
 
-/// Reviews due now and new cards still available today, with the same rules
-/// as the review queue (suspended, deleted and disabled collections excluded).
-pub async fn due_counts(
-    db: &SqlitePool,
-    user_id: i64,
-    new_per_day: i64,
-    now: DateTime<Utc>,
-    day_start: DateTime<Utc>,
-) -> anyhow::Result<(i64, i64)> {
-    let (due, unseen): (i64, i64) = sqlx::query_as(
-        r#"SELECT COALESCE(SUM(r.entry_id IS NOT NULL AND r.due <= ?), 0),
-                  COALESCE(SUM(r.entry_id IS NULL), 0)
-           FROM entries e LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
-           WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0
+/// Reviews due now, with the same rules as the review queue (suspended,
+/// deleted and disabled collections excluded).
+pub async fn due_count(db: &SqlitePool, user_id: i64, now: DateTime<Utc>) -> anyhow::Result<i64> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT COUNT(*)
+           FROM entries e JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
+           WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0 AND r.due <= ?
              AND (e.collection IS NULL OR e.collection NOT IN
                   (SELECT name FROM disabled_collections d WHERE d.user_id = e.user_id))"#,
     )
+    .bind(user_id)
     .bind(now)
-    .bind(user_id)
     .fetch_one(db)
-    .await?;
-    let introduced_today: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM review_state WHERE user_id = ? AND first_review >= ?",
-    )
-    .bind(user_id)
-    .bind(day_start)
-    .fetch_one(db)
-    .await?;
-    let new = (new_per_day - introduced_today).max(0).min(unseen);
-    Ok((due, new))
-}
-
-/// Start of the local day containing `now`, for the new-card quota.
-pub fn local_day_start(now: DateTime<Utc>, tz: Tz) -> DateTime<Utc> {
-    tz.from_local_datetime(&now.with_timezone(&tz).date_naive().and_time(NaiveTime::MIN))
-        .earliest()
-        .map(|t| t.with_timezone(&Utc))
-        .unwrap_or(now)
+    .await?)
 }
 
 /// Whether `now` falls in the quiet window [start, end), which may wrap past
@@ -315,24 +290,14 @@ fn plural(n: i64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-fn reminder_text(due: i64, new: i64) -> String {
-    match (due, new) {
-        (0, n) => format!("{} to learn today.", plural(n, "new card", "new cards")),
-        (d, 0) => format!("{} to review.", plural(d, "card", "cards")),
-        (d, n) => format!(
-            "{} to review and {} to learn.",
-            plural(d, "card", "cards"),
-            plural(n, "new one", "new ones")
-        ),
-    }
+fn reminder_text(due: i64) -> String {
+    format!("{} to review.", plural(due, "card", "cards"))
 }
 
 #[derive(sqlx::FromRow)]
 struct ReminderUser {
     id: i64,
-    new_per_day: i64,
     notify_threshold: i64,
-    notify_include_new: bool,
     quiet_start: i64,
     quiet_end: i64,
     timezone: String,
@@ -342,7 +307,7 @@ struct ReminderUser {
 
 async fn run_reminders(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     let users: Vec<ReminderUser> = sqlx::query_as(
-        r#"SELECT id, new_per_day, notify_threshold, notify_include_new, quiet_start, quiet_end,
+        r#"SELECT id, notify_threshold, quiet_start, quiet_end,
                   timezone, notify_armed, last_notified_at
            FROM users
            WHERE notify_enabled = 1
@@ -360,21 +325,14 @@ async fn run_reminders(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<(
 
 async fn remind(state: &AppState, user: &ReminderUser, now: DateTime<Utc>) -> anyhow::Result<()> {
     let tz: Tz = user.timezone.parse().unwrap_or(Tz::UTC);
-    let (due, new) = due_counts(
-        &state.db,
-        user.id,
-        user.new_per_day,
-        now,
-        local_day_start(now, tz),
-    )
-    .await?;
+    let due = due_count(&state.db, user.id, now).await?;
     let last_review: Option<DateTime<Utc>> =
         sqlx::query_scalar("SELECT MAX(reviewed_at) FROM review_log WHERE user_id = ?")
             .bind(user.id)
             .fetch_one(&state.db)
             .await?;
     let action = decide(&Inputs {
-        count: due + if user.notify_include_new { new } else { 0 },
+        count: due,
         threshold: user.notify_threshold,
         armed: user.notify_armed,
         quiet: is_quiet(now, tz, user.quiet_start, user.quiet_end),
@@ -396,7 +354,7 @@ async fn remind(state: &AppState, user: &ReminderUser, now: DateTime<Utc>) -> an
                 user.id,
                 &Notification {
                     title: "Memo".into(),
-                    body: reminder_text(due, new),
+                    body: reminder_text(due),
                     url: "/?tab=review".into(),
                     tag: "memo-reminder".into(),
                 },
@@ -405,7 +363,6 @@ async fn remind(state: &AppState, user: &ReminderUser, now: DateTime<Utc>) -> an
             tracing::info!(
                 user_id = user.id,
                 due,
-                new,
                 sent = report.sent,
                 removed = report.removed,
                 failed = report.failed.len(),
@@ -576,13 +533,11 @@ async fn status(
 /// Sends a notification with the current counts to every device now.
 async fn test(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<SendReport>> {
     let now = Utc::now();
-    let tz: Tz = user.timezone.parse().unwrap_or(Tz::UTC);
-    let day_start = local_day_start(now, tz);
-    let (due, new) = due_counts(&state.db, user.id, user.new_per_day, now, day_start).await?;
-    let body = if due + new == 0 {
+    let due = due_count(&state.db, user.id, now).await?;
+    let body = if due == 0 {
         "Notifications work. Nothing is due right now.".to_string()
     } else {
-        reminder_text(due, new)
+        reminder_text(due)
     };
     let report = send_to_user(
         &state,
@@ -671,12 +626,8 @@ mod tests {
 
     #[test]
     fn text() {
-        assert_eq!(reminder_text(1, 0), "1 card to review.");
-        assert_eq!(reminder_text(0, 5), "5 new cards to learn today.");
-        assert_eq!(
-            reminder_text(12, 1),
-            "12 cards to review and 1 new one to learn."
-        );
+        assert_eq!(reminder_text(1), "1 card to review.");
+        assert_eq!(reminder_text(12), "12 cards to review.");
     }
 
     #[test]

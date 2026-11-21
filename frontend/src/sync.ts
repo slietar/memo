@@ -33,12 +33,6 @@ export function subscribe(l: Listener) {
   return () => void listeners.delete(l);
 }
 
-function startOfLocalDay() {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return d;
-}
-
 let running: Promise<void> | null = null;
 
 /** Upload pending reviews, then refresh the local queue. Safe to call often. */
@@ -58,7 +52,7 @@ export function syncNow(): Promise<void> {
         ]);
         if (result.rejected.length) console.warn('reviews rejected', result.rejected);
       }
-      const queue = await api.queue(startOfLocalDay());
+      const queue = await api.queue();
       await store.replaceQueue(queue.items);
       const lastSync = new Date().toISOString();
       await store.setMeta('lastSync', lastSync);

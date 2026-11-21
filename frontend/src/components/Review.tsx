@@ -19,9 +19,10 @@ const RATINGS: {
 
 const RELEARN_MINUTES = 10;
 
-type Mode = 'all' | 'due' | 'new';
+// New cards are only learned on the "New" tab, as many as the user wants;
+// "Review" is cards already seen that are due again.
+type Mode = 'due' | 'new';
 const MODES: { mode: Mode; label: string }[] = [
-  { mode: 'all', label: 'All' },
   { mode: 'due', label: 'Review' },
   { mode: 'new', label: 'New' },
 ];
@@ -37,11 +38,12 @@ interface Filter {
 function loadFilter(): Filter {
   try {
     const f = JSON.parse(localStorage.getItem(FILTER_KEY) ?? 'null');
-    if (f && typeof f.collection === 'string' && ['all', 'due', 'new'].includes(f.mode)) return f;
+    if (f && typeof f.collection === 'string')
+      return { collection: f.collection, mode: f.mode === 'new' ? 'new' : 'due' };
   } catch {
     /* ignore */
   }
-  return { collection: '', mode: 'all' };
+  return { collection: '', mode: 'due' };
 }
 
 function formatInterval(days: number) {
@@ -98,8 +100,13 @@ export function Review({ syncing }: { syncing: boolean }) {
     return () => clearInterval(t);
   }, [load]);
 
-  // Items in the chosen collection, before the new/review split, so the mode
-  // buttons can show counts.
+  // Items for the chosen tab, in every collection: the picker counts them.
+  const inMode = useMemo(
+    () => items?.filter((it) => (filter.mode === 'new') === (it.state === null)) ?? null,
+    [items, filter.mode],
+  );
+  // Items in the chosen collection, before the new/review split, so the tabs
+  // can show counts.
   const inCollection = useMemo(
     () =>
       items?.filter((it) => !filter.collection || it.entry.collection === filter.collection) ??
@@ -108,27 +115,26 @@ export function Review({ syncing }: { syncing: boolean }) {
   );
   const counts = useMemo(() => {
     const isNew = inCollection?.filter((it) => it.state === null).length ?? 0;
-    return { all: inCollection?.length ?? 0, new: isNew, due: (inCollection?.length ?? 0) - isNew };
+    return { new: isNew, due: (inCollection?.length ?? 0) - isNew };
   }, [inCollection]);
   const visible = useMemo(
     () =>
-      inCollection?.filter(
-        (it) => filter.mode === 'all' || (filter.mode === 'new') === (it.state === null),
-      ) ?? null,
-    [inCollection, filter.mode],
+      inMode?.filter((it) => !filter.collection || it.entry.collection === filter.collection) ??
+      null,
+    [inMode, filter.collection],
   );
-  // Every enabled collection with its count of cards to do now, plus the
+  // Every enabled collection with its count for the chosen tab, plus the
   // selected one so the picker never loses it.
   const collections = useMemo(() => {
     const byName = new Map<string, number>();
-    for (const it of items ?? []) {
+    for (const it of inMode ?? []) {
       const c = it.entry.collection;
       if (c) byName.set(c, (byName.get(c) ?? 0) + 1);
     }
     if (filter.collection && !byName.has(filter.collection)) byName.set(filter.collection, 0);
     for (const c of allCollections) if (!byName.has(c)) byName.set(c, 0);
     return [...byName].sort(([a], [b]) => a.localeCompare(b));
-  }, [items, filter.collection, allCollections]);
+  }, [inMode, filter.collection, allCollections]);
 
   const current = visible?.[0];
 
@@ -175,9 +181,11 @@ export function Review({ syncing }: { syncing: boolean }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [practising, current, revealed, rate]);
 
-  if (items === null || visible === null) return <div className="empty">Loading…</div>;
+  if (items === null || inMode === null || visible === null)
+    return <div className="empty">Loading…</div>;
 
-  const filtered = filter.collection !== '' || filter.mode !== 'all';
+  // Cards for this tab hidden by the collection filter.
+  const hidden = inMode.length - visible.length;
   const toolbar = (
     <div className="review-toolbar">
       <select
@@ -185,7 +193,7 @@ export function Review({ syncing }: { syncing: boolean }) {
         value={filter.collection}
         onChange={(e) => setFilter({ collection: e.target.value })}
       >
-        <option value="">All collections ({items.length})</option>
+        <option value="">All collections ({inMode.length})</option>
         {collections.map(([name, n]) => (
           <option key={name} value={name}>
             {name} ({n})
@@ -209,13 +217,13 @@ export function Review({ syncing }: { syncing: boolean }) {
   );
 
   if (practising) {
-    const due = inCollection ?? [];
+    const due = counts.due;
     return (
       <div className="review">
         {toolbar}
-        {due.length > 0 && (
+        {due > 0 && (
           <div className="practice-due">
-            {due.length} {due.length === 1 ? 'card is' : 'cards are'} due again.{' '}
+            {due} {due === 1 ? 'card is' : 'cards are'} due again.{' '}
             <button className="link" onClick={() => setPractising(false)}>
               Back to review
             </button>
@@ -230,33 +238,60 @@ export function Review({ syncing }: { syncing: boolean }) {
     );
   }
 
+  const where = filter.collection ? ` in ${filter.collection}` : '';
+  const hiddenNote =
+    hidden > 0 ? `${hidden} ${hidden === 1 ? 'card is' : 'cards are'} in other collections.` : null;
+  const showEverything = hidden > 0 && (
+    <button onClick={() => setFilter({ collection: '' })}>Show all collections</button>
+  );
+
+  if (!current && filter.mode === 'new') {
+    return (
+      <div className="review">
+        {toolbar}
+        <div className="empty">
+          <div className="empty-mark">✓</div>
+          <h2>No new cards</h2>
+          <p>
+            {doneToday > 0 && `${doneToday} reviewed this session. `}
+            {hiddenNote ?? `You've seen every card${where}.`}
+          </p>
+          <div className="empty-actions">
+            <button className="primary" onClick={() => setFilter({ mode: 'due' })}>
+              Back to review
+            </button>
+            {showEverything}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!current) {
     return (
       <div className="review">
         {toolbar}
         <div className="empty">
           <div className="empty-mark">✓</div>
-          <h2>{filtered && items.length > 0 ? 'Nothing here' : 'All caught up'}</h2>
+          <h2>All caught up</h2>
           <p>
             {doneToday > 0 && `${doneToday} reviewed this session. `}
-            {filtered && items.length > 0
-              ? `${items.length} ${items.length === 1 ? 'card is' : 'cards are'} hidden by this filter.`
-              : doneToday === 0 && 'Nothing is due right now.'}
+            {hiddenNote ?? (doneToday === 0 && `Nothing is due${where} right now.`)}
           </p>
           <div className="empty-actions">
-            <button className="primary" onClick={() => setPractising(true)}>
-              Keep reviewing
-            </button>
-            {filtered && items.length > 0 && (
-              <button onClick={() => setFilter({ collection: '', mode: 'all' })}>
-                Show everything
+            {counts.new > 0 && (
+              <button className="primary" onClick={() => setFilter({ mode: 'new' })}>
+                Learn new cards ({counts.new})
               </button>
             )}
+            <button className={counts.new > 0 ? '' : 'primary'} onClick={() => setPractising(true)}>
+              Keep reviewing
+            </button>
+            {showEverything}
           </div>
           <p className="hint">
-            Random cards you've seen before
-            {filter.collection ? ` from ${filter.collection}` : ''}. They won't change your
-            schedule.
+            “Keep reviewing” shows random cards you've seen before
+            {where ? ` from ${filter.collection}` : ''}. They won't change your schedule.
           </p>
         </div>
       </div>

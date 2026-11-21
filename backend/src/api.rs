@@ -69,10 +69,8 @@ async fn me(user: AuthUser) -> Json<Value> {
         "id": user.id,
         "username": user.username,
         "desired_retention": user.desired_retention,
-        "new_per_day": user.new_per_day,
         "notify_enabled": user.notify_enabled,
         "notify_threshold": user.notify_threshold,
-        "notify_include_new": user.notify_include_new,
         "quiet_start": user.quiet_start,
         "quiet_end": user.quiet_end,
         "timezone": user.timezone,
@@ -82,10 +80,8 @@ async fn me(user: AuthUser) -> Json<Value> {
 #[derive(Deserialize)]
 struct UpdateMe {
     desired_retention: Option<f64>,
-    new_per_day: Option<i64>,
     notify_enabled: Option<bool>,
     notify_threshold: Option<i64>,
-    notify_include_new: Option<bool>,
     /// Minutes after local midnight; equal start and end turn quiet hours off.
     quiet_start: Option<i64>,
     quiet_end: Option<i64>,
@@ -104,11 +100,6 @@ async fn update_me(
     {
         return Err(AppError::BadRequest(
             "desired_retention must be between 0.7 and 0.99".into(),
-        ));
-    }
-    if body.new_per_day.is_some_and(|n| !(0..=1000).contains(&n)) {
-        return Err(AppError::BadRequest(
-            "new_per_day must be between 0 and 1000".into(),
         ));
     }
     if body
@@ -136,20 +127,16 @@ async fn update_me(
     sqlx::query(
         r#"UPDATE users SET
              desired_retention = COALESCE(?, desired_retention),
-             new_per_day = COALESCE(?, new_per_day),
              notify_enabled = COALESCE(?, notify_enabled),
              notify_threshold = COALESCE(?, notify_threshold),
-             notify_include_new = COALESCE(?, notify_include_new),
              quiet_start = COALESCE(?, quiet_start),
              quiet_end = COALESCE(?, quiet_end),
              timezone = COALESCE(?, timezone)
            WHERE id = ?"#,
     )
     .bind(body.desired_retention)
-    .bind(body.new_per_day)
     .bind(body.notify_enabled)
     .bind(body.notify_threshold)
-    .bind(body.notify_include_new)
     .bind(body.quiet_start)
     .bind(body.quiet_end)
     .bind(&body.timezone)
@@ -566,9 +553,6 @@ struct QueueQuery {
     /// Also include cards that fall due within this many hours, so the
     /// client can keep reviewing offline. Default 24.
     horizon_hours: Option<i64>,
-    /// Start of the user's local day, for the daily new-card limit.
-    /// Defaults to midnight UTC.
-    day_start: Option<DateTime<Utc>>,
 }
 
 #[derive(Serialize)]
@@ -578,6 +562,9 @@ struct QueueItem {
     previews: Previews,
 }
 
+/// Cards under review that are due within the horizon, then every card not
+/// seen yet. There is no daily quota: new cards are only learned when the
+/// user opens the "New" tab, so the client gets all of them.
 async fn review_queue(
     State(state): State<AppState>,
     user: AuthUser,
@@ -585,12 +572,6 @@ async fn review_queue(
 ) -> AppResult<Json<Value>> {
     let now = Utc::now();
     let horizon = now + Duration::hours(query.horizon_hours.unwrap_or(24).clamp(0, 24 * 14));
-    let day_start = query.day_start.unwrap_or_else(|| {
-        now.date_naive()
-            .and_hms_opt(0, 0, 0)
-            .expect("midnight")
-            .and_utc()
-    });
     let retention = user.desired_retention as f32;
 
     let due_rows: Vec<(String,)> = sqlx::query_as(
@@ -606,32 +587,15 @@ async fn review_queue(
     .fetch_all(&state.db)
     .await?;
 
-    let introduced_today: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM review_state WHERE user_id = ? AND first_review >= ?",
-    )
-    .bind(user.id)
-    .bind(day_start)
-    .fetch_one(&state.db)
-    .await?;
-    let new_quota = (user.new_per_day - introduced_today).max(0);
-
-    // Take new cards from every collection in turn (the first unseen card of
-    // each, then the second, ...), so a big collection can't use up the daily
-    // quota and keep a newly added one out of the queue for weeks.
     let new_rows: Vec<(String,)> = sqlx::query_as(
-        r#"SELECT id FROM (
-             SELECT e.id, e.path,
-                    ROW_NUMBER() OVER (PARTITION BY e.collection ORDER BY e.path) AS turn
-             FROM entries e
-             LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
-             WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0
-               AND (e.collection IS NULL OR e.collection NOT IN
-                    (SELECT name FROM disabled_collections d WHERE d.user_id = e.user_id)) AND r.entry_id IS NULL
-           )
-           ORDER BY turn, path LIMIT ?"#,
+        r#"SELECT e.id FROM entries e
+           LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
+           WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0
+             AND (e.collection IS NULL OR e.collection NOT IN
+                  (SELECT name FROM disabled_collections d WHERE d.user_id = e.user_id)) AND r.entry_id IS NULL
+           ORDER BY e.path"#,
     )
     .bind(user.id)
-    .bind(new_quota)
     .fetch_all(&state.db)
     .await?;
 
@@ -657,7 +621,6 @@ async fn review_queue(
     Ok(Json(json!({
         "generated_at": now,
         "horizon": horizon,
-        "new_remaining_today": new_quota - new_rows.len() as i64,
         "items": items,
     })))
 }

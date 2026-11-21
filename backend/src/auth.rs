@@ -66,10 +66,8 @@ pub struct AuthUser {
     pub id: i64,
     pub username: String,
     pub desired_retention: f64,
-    pub new_per_day: i64,
     pub notify_enabled: bool,
     pub notify_threshold: i64,
-    pub notify_include_new: bool,
     pub quiet_start: i64,
     pub quiet_end: i64,
     pub timezone: String,
@@ -90,8 +88,8 @@ impl FromRequestParts<AppState> for AuthUser {
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
         let token = bearer(parts).ok_or(AppError::Unauthorized)?;
         sqlx::query_as(
-            r#"SELECT u.id, u.username, u.desired_retention, u.new_per_day,
-                      u.notify_enabled, u.notify_threshold, u.notify_include_new,
+            r#"SELECT u.id, u.username, u.desired_retention,
+                      u.notify_enabled, u.notify_threshold,
                       u.quiet_start, u.quiet_end, u.timezone
                FROM sessions s JOIN users u ON u.id = s.user_id
                WHERE s.token_hash = ? AND s.expires_at > ?"#,
