@@ -615,13 +615,20 @@ async fn review_queue(
     .await?;
     let new_quota = (user.new_per_day - introduced_today).max(0);
 
+    // Take new cards from every collection in turn (the first unseen card of
+    // each, then the second, ...), so a big collection can't use up the daily
+    // quota and keep a newly added one out of the queue for weeks.
     let new_rows: Vec<(String,)> = sqlx::query_as(
-        r#"SELECT e.id FROM entries e
-           LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
-           WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0
-             AND (e.collection IS NULL OR e.collection NOT IN
-                  (SELECT name FROM disabled_collections d WHERE d.user_id = e.user_id)) AND r.entry_id IS NULL
-           ORDER BY e.path LIMIT ?"#,
+        r#"SELECT id FROM (
+             SELECT e.id, e.path,
+                    ROW_NUMBER() OVER (PARTITION BY e.collection ORDER BY e.path) AS turn
+             FROM entries e
+             LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
+             WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0
+               AND (e.collection IS NULL OR e.collection NOT IN
+                    (SELECT name FROM disabled_collections d WHERE d.user_id = e.user_id)) AND r.entry_id IS NULL
+           )
+           ORDER BY turn, path LIMIT ?"#,
     )
     .bind(user.id)
     .bind(new_quota)

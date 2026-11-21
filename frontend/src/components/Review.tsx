@@ -60,16 +60,17 @@ export function Review({ syncing }: { syncing: boolean }) {
   // Random extra cards once the real review is done. Not saved: a reload goes
   // back to the real review.
   const [practising, setPractising] = useState(false);
-  // Every enabled collection, so practice can pick one with nothing due.
+  // Every enabled collection, so the picker lists one even when nothing from
+  // it is queued (e.g. just added). Refetched after each sync.
   const [allCollections, setAllCollections] = useState<string[]>([]);
 
   useEffect(() => {
-    if (!practising) return;
+    if (syncing) return;
     api
       .collections()
       .then((r) => setAllCollections(r.collections.filter((c) => c.enabled).map((c) => c.name)))
       .catch(() => {});
-  }, [practising]);
+  }, [syncing]);
 
   function setFilter(f: Partial<Filter>) {
     const next = { ...filter, ...f };
@@ -116,8 +117,8 @@ export function Review({ syncing }: { syncing: boolean }) {
       ) ?? null,
     [inCollection, filter.mode],
   );
-  // Collections with something to do now, plus the selected one so the picker
-  // never loses it. While practising, every enabled collection.
+  // Every enabled collection with its count of cards to do now, plus the
+  // selected one so the picker never loses it.
   const collections = useMemo(() => {
     const byName = new Map<string, number>();
     for (const it of items ?? []) {
@@ -125,9 +126,9 @@ export function Review({ syncing }: { syncing: boolean }) {
       if (c) byName.set(c, (byName.get(c) ?? 0) + 1);
     }
     if (filter.collection && !byName.has(filter.collection)) byName.set(filter.collection, 0);
-    if (practising) for (const c of allCollections) if (!byName.has(c)) byName.set(c, 0);
+    for (const c of allCollections) if (!byName.has(c)) byName.set(c, 0);
     return [...byName].sort(([a], [b]) => a.localeCompare(b));
-  }, [items, filter.collection, practising, allCollections]);
+  }, [items, filter.collection, allCollections]);
 
   const current = visible?.[0];
 
