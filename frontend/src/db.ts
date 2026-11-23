@@ -15,6 +15,18 @@ export interface LocalItem extends QueueItem {
   /** Random sort key for cards under review, kept across syncs so the order
    * doesn't jump around mid-session. */
   shuffle: number;
+  /** Set when the card was rated "Again": it goes to the end of the tab it
+   * was in (by this time, oldest first) instead of waiting out the server's
+   * relearning delay. Kept across syncs until the card is rated otherwise. */
+  requeuedAt?: string;
+  /** The tab the card was requeued from, so a new card stays on "New" even
+   * once the server has given it a schedule. */
+  requeuedFrom?: 'new' | 'due';
+}
+
+/** Whether the card belongs on the "New" tab. */
+export function isNew(it: LocalItem) {
+  return it.requeuedFrom ? it.requeuedFrom === 'new' : it.state === null;
 }
 
 interface MemoDB extends DBSchema {
@@ -44,26 +56,39 @@ export async function replaceQueue(items: QueueItem[]) {
   // queue; don't show it again.
   const pending = new Set((await tx.objectStore('outbox').getAll()).map((r) => r.entry_id));
   const queue = tx.objectStore('queue');
-  const shuffles = new Map((await queue.getAll()).map((it) => [it.entry.id, it.shuffle]));
+  const old = new Map((await queue.getAll()).map((it) => [it.entry.id, it]));
   await queue.clear();
   const now = new Date().toISOString();
-  await Promise.all(
-    items
-      .filter((it) => !pending.has(it.entry.id))
-      .map((it, order) =>
-        queue.put({
-          ...it,
-          localDue: it.state?.due ?? now,
-          order,
-          shuffle: shuffles.get(it.entry.id) ?? Math.random(),
-        }),
-      ),
-  );
+  const fresh = items.filter((it) => !pending.has(it.entry.id));
+  const kept = new Set(fresh.map((it) => it.entry.id));
+  await Promise.all([
+    ...fresh.map((it, order) => {
+      const prev = old.get(it.entry.id);
+      const requeue = prev?.requeuedAt
+        ? { requeuedAt: prev.requeuedAt, requeuedFrom: prev.requeuedFrom }
+        : {};
+      return queue.put({
+        ...it,
+        // A requeued card stays available now rather than at the server's
+        // relearning time.
+        localDue: prev?.requeuedAt ? prev.localDue : (it.state?.due ?? now),
+        order,
+        shuffle: prev?.shuffle ?? Math.random(),
+        ...requeue,
+      });
+    }),
+    // A requeued card whose "Again" hasn't reached the server yet: keep the
+    // local copy so it doesn't drop out of the session.
+    ...[...old.values()]
+      .filter((it) => it.requeuedAt && pending.has(it.entry.id) && !kept.has(it.entry.id))
+      .map((it) => queue.put(it)),
+  ]);
   await tx.done;
 }
 
 /** Items due by the device clock: cards under review in random order, then
- * new cards in file order. */
+ * new cards in file order, then requeued cards in the order they were
+ * requeued. */
 export async function dueItems(now = new Date()): Promise<LocalItem[]> {
   const d = await db();
   const items = await d.getAllFromIndex(
@@ -72,6 +97,8 @@ export async function dueItems(now = new Date()): Promise<LocalItem[]> {
     IDBKeyRange.upperBound(now.toISOString()),
   );
   return items.sort((a, b) => {
+    if (!!a.requeuedAt !== !!b.requeuedAt) return a.requeuedAt ? 1 : -1;
+    if (a.requeuedAt && b.requeuedAt) return a.requeuedAt.localeCompare(b.requeuedAt);
     const aNew = a.state === null ? 1 : 0;
     const bNew = b.state === null ? 1 : 0;
     if (aNew !== bNew) return aNew - bNew;
@@ -84,15 +111,20 @@ export async function queueSize() {
 }
 
 /** Record a review locally: queue it for upload and update the local queue. */
-export async function recordReview(item: LocalItem, review: ReviewIn, relearnAt: Date | null) {
+export async function recordReview(item: LocalItem, review: ReviewIn) {
   const d = await db();
   const tx = d.transaction(['queue', 'outbox'], 'readwrite');
   await tx.objectStore('outbox').put(review);
-  if (relearnAt) {
-    // "Again": bring it back later in this session. Previews are stale now.
-    await tx
-      .objectStore('queue')
-      .put({ ...item, localDue: relearnAt.toISOString(), previews: null });
+  if (review.rating === 1) {
+    // "Again": move it to the end of the tab it was on. The review still goes
+    // to the server, which records the lapse. Previews are stale now.
+    await tx.objectStore('queue').put({
+      ...item,
+      localDue: review.reviewed_at,
+      previews: null,
+      requeuedAt: review.reviewed_at,
+      requeuedFrom: isNew(item) ? 'new' : 'due',
+    });
   } else {
     await tx.objectStore('queue').delete(item.entry.id);
   }

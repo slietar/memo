@@ -17,8 +17,6 @@ const RATINGS: {
   { rating: 4, label: 'Easy', key: 'easy' },
 ];
 
-const RELEARN_MINUTES = 10;
-
 // New cards are only learned on the "New" tab, as many as the user wants;
 // "Review" is cards already seen that are due again.
 type Mode = 'due' | 'new';
@@ -62,6 +60,9 @@ export function Review({ syncing }: { syncing: boolean }) {
   // Random extra cards once the real review is done. Not saved: a reload goes
   // back to the real review.
   const [practising, setPractising] = useState(false);
+  // Show requeued ("Again") cards before the rest of the tab, for when the
+  // user won't get to the end of it (typically on "New").
+  const [retryFirst, setRetryFirst] = useState(false);
   // Every enabled collection, so the picker lists one even when nothing from
   // it is queued (e.g. just added). Refetched after each sync.
   const [allCollections, setAllCollections] = useState<string[]>([]);
@@ -79,6 +80,7 @@ export function Review({ syncing }: { syncing: boolean }) {
     // Switching collection keeps practising there; anything else is a way back
     // to the real review.
     if (f.mode !== undefined || f.collection === undefined) setPractising(false);
+    setRetryFirst(false);
     setFilterState(next);
     setRevealed(false);
     try {
@@ -94,7 +96,7 @@ export function Review({ syncing }: { syncing: boolean }) {
     void load();
   }, [load, syncing]);
 
-  // Relearning cards come back after a few minutes; check periodically.
+  // Cards due later in the day become due; check periodically.
   useEffect(() => {
     const t = setInterval(() => void load(), 30_000);
     return () => clearInterval(t);
@@ -102,7 +104,7 @@ export function Review({ syncing }: { syncing: boolean }) {
 
   // Items for the chosen tab, in every collection: the picker counts them.
   const inMode = useMemo(
-    () => items?.filter((it) => (filter.mode === 'new') === (it.state === null)) ?? null,
+    () => items?.filter((it) => (filter.mode === 'new') === store.isNew(it)) ?? null,
     [items, filter.mode],
   );
   // Items in the chosen collection, before the new/review split, so the tabs
@@ -114,15 +116,18 @@ export function Review({ syncing }: { syncing: boolean }) {
     [items, filter.collection],
   );
   const counts = useMemo(() => {
-    const isNew = inCollection?.filter((it) => it.state === null).length ?? 0;
+    const isNew = inCollection?.filter(store.isNew).length ?? 0;
     return { new: isNew, due: (inCollection?.length ?? 0) - isNew };
   }, [inCollection]);
-  const visible = useMemo(
-    () =>
+  const visible = useMemo(() => {
+    const v =
       inMode?.filter((it) => !filter.collection || it.entry.collection === filter.collection) ??
-      null,
-    [inMode, filter.collection],
-  );
+      null;
+    if (!v || !retryFirst) return v;
+    return [...v.filter((it) => it.requeuedAt), ...v.filter((it) => !it.requeuedAt)];
+  }, [inMode, filter.collection, retryFirst]);
+  const requeued = visible?.filter((it) => it.requeuedAt).length ?? 0;
+
   // Every enabled collection with its count for the chosen tab, plus the
   // selected one so the picker never loses it.
   const collections = useMemo(() => {
@@ -142,23 +147,21 @@ export function Review({ syncing }: { syncing: boolean }) {
     async (rating: Rating) => {
       if (!current) return;
       const now = new Date();
-      await store.recordReview(
-        current,
-        {
-          id: crypto.randomUUID(),
-          entry_id: current.entry.id,
-          rating,
-          reviewed_at: now.toISOString(),
-        },
-        rating === 1 ? new Date(now.getTime() + RELEARN_MINUTES * 60_000) : null,
-      );
+      await store.recordReview(current, {
+        id: crypto.randomUUID(),
+        entry_id: current.entry.id,
+        rating,
+        reviewed_at: now.toISOString(),
+      });
       setRevealed(false);
       setDoneToday((n) => n + 1);
+      // Last requeued card done: later "Again"s go back to the end.
+      if (current.requeuedAt && rating !== 1 && requeued <= 1) setRetryFirst(false);
       await load();
       await refreshPending();
       if (navigator.onLine) void syncNow();
     },
-    [current, load],
+    [current, load, requeued],
   );
 
   useEffect(() => {
@@ -305,7 +308,23 @@ export function Review({ syncing }: { syncing: boolean }) {
     <div className="review">
       {toolbar}
       <div className="review-meta">
-        <span>{visible.length} left</span>
+        <span>
+          {visible.length} left
+          {requeued > 0 && (
+            <>
+              {' · '}
+              {requeued} to retry
+              {!current.requeuedAt && (
+                <>
+                  {' · '}
+                  <button className="link" onClick={() => setRetryFirst(true)}>
+                    Retry now
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        </span>
         <span className={`badge ${state ? '' : 'badge-new'}`}>{state ? entry.kind : 'new'}</span>
       </div>
 
@@ -335,7 +354,11 @@ export function Review({ syncing }: { syncing: boolean }) {
                 <span>
                   {label} <kbd>{rating}</kbd>
                 </span>
-                {previews && <small>{formatInterval(previews[key])}</small>}
+                {key === 'again' ? (
+                  <small>at the end</small>
+                ) : (
+                  previews && <small>{formatInterval(previews[key])}</small>
+                )}
               </button>
             ))}
           </div>
