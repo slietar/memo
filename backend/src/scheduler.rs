@@ -103,13 +103,14 @@ impl Scheduler {
         retention: f32,
     ) -> anyhow::Result<Outcome> {
         let (states, elapsed_days) = self.next_states(prev, at, retention)?;
+        let scheduled_days = Previews::from_states(&states).get(rating);
         let chosen = match rating {
             Rating::Again => states.again,
             Rating::Hard => states.hard,
             Rating::Good => states.good,
             Rating::Easy => states.easy,
         };
-        let (due, scheduled_days) = due_for(rating, chosen.interval, at);
+        let due = at + Duration::seconds((scheduled_days * 86_400.0).round() as i64);
         let lapse = rating == Rating::Again && prev.is_some();
         let state = CardState {
             stability: chosen.memory.stability,
@@ -135,23 +136,37 @@ impl Scheduler {
         retention: f32,
     ) -> anyhow::Result<Previews> {
         let (s, _) = self.next_states(prev, at, retention)?;
-        let days = |r, i| due_for(r, i, at).1;
-        Ok(Previews {
-            again: days(Rating::Again, s.again.interval),
-            hard: days(Rating::Hard, s.hard.interval),
-            good: days(Rating::Good, s.good.interval),
-            easy: days(Rating::Easy, s.easy.interval),
-        })
+        Ok(Previews::from_states(&s))
     }
 }
 
-fn due_for(rating: Rating, interval_days: f32, at: DateTime<Utc>) -> (DateTime<Utc>, f64) {
-    if rating == Rating::Again {
-        let d = Duration::minutes(RELEARN_DELAY_MINUTES);
-        return (at + d, RELEARN_DELAY_MINUTES as f64 / 1440.0);
+impl Previews {
+    /// Turn FSRS's raw intervals into what each button schedules. "Again"
+    /// comes back in a few minutes; the others are whole days, at least one,
+    /// and each strictly longer than the button before it. Without that last
+    /// rule, a card with low stability (e.g. just relearned after "Again")
+    /// gets sub-day intervals for all three, which all round up to one day.
+    fn from_states(s: &NextStates) -> Self {
+        let days = |i: f32| f64::from(i.round().max(1.0));
+        let hard = days(s.hard.interval);
+        let good = days(s.good.interval).max(hard + 1.0);
+        let easy = days(s.easy.interval).max(good + 1.0);
+        Previews {
+            again: RELEARN_DELAY_MINUTES as f64 / 1440.0,
+            hard,
+            good,
+            easy,
+        }
     }
-    let days = interval_days.round().max(1.0) as i64;
-    (at + Duration::days(days), days as f64)
+
+    fn get(&self, rating: Rating) -> f64 {
+        match rating {
+            Rating::Again => self.again,
+            Rating::Hard => self.hard,
+            Rating::Good => self.good,
+            Rating::Easy => self.easy,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -178,6 +193,22 @@ mod tests {
     #[test]
     fn previews_are_ordered() {
         let p = Scheduler::new().previews(None, Utc::now(), 0.9).unwrap();
-        assert!(p.again < p.hard && p.hard <= p.good && p.good <= p.easy);
+        assert!(p.again < p.hard && p.hard < p.good && p.good < p.easy);
+    }
+
+    #[test]
+    fn previews_are_distinct_after_a_lapse() {
+        // A new card rated "Again" has very low stability; reviewing it again
+        // used to show "1 day" on Hard, Good and Easy alike.
+        let s = Scheduler::new();
+        let t0 = Utc::now();
+        let lapsed = s.review(None, Rating::Again, t0, 0.9).unwrap();
+        let t1 = lapsed.state.due;
+        let p = s.previews(Some(&lapsed.state), t1, 0.9).unwrap();
+        assert!(p.again < p.hard && p.hard < p.good && p.good < p.easy);
+
+        let good = s.review(Some(&lapsed.state), Rating::Good, t1, 0.9).unwrap();
+        assert_eq!(good.scheduled_days, p.good);
+        assert_eq!(good.state.due - t1, Duration::days(p.good as i64));
     }
 }
