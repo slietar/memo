@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use axum::extract::{Path, Query, State};
 use axum::http::request::Parts;
 use axum::routing::{get, post};
@@ -7,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::auth::{self, AuthUser};
+use crate::collections::{self, enabled_sql, within_sql};
 use crate::error::{AppError, AppResult};
 use crate::scheduler::{CardState, Previews, Rating};
 use crate::sshkey;
@@ -429,19 +432,21 @@ async fn list_entries(
         enabled: bool,
         due: Option<DateTime<Utc>>,
     }
-    let rows: Vec<Row> = sqlx::query_as(
-        r#"SELECT e.id, e.path, e.kind, e.title, e.tags, e.collection, r.due,
-                  (d.name IS NULL) AS enabled
-           FROM entries e
-           LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
-           LEFT JOIN disabled_collections d ON d.user_id = e.user_id AND d.name = e.collection
-           WHERE e.user_id = ? AND e.deleted_at IS NULL
-             AND (? IS NULL OR e.collection = ?)
-             AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value = ?))
-             AND (? IS NULL OR e.title LIKE '%' || ? || '%' OR e.body LIKE '%' || ? || '%')
-           ORDER BY e.path"#,
-    )
+    let rows: Vec<Row> = sqlx::query_as(concat!(
+        "SELECT e.id, e.path, e.kind, e.title, e.tags, e.collection, r.due, ",
+        enabled_sql!(),
+        r#" AS enabled
+               FROM entries e
+               LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
+               WHERE e.user_id = ? AND e.deleted_at IS NULL AND "#,
+        within_sql!(),
+        r#" AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value = ?))
+               AND (? IS NULL OR e.title LIKE '%' || ? || '%' OR e.body LIKE '%' || ? || '%')
+               ORDER BY e.path"#
+    ))
     .bind(user.id)
+    .bind(&query.collection)
+    .bind(&query.collection)
     .bind(&query.collection)
     .bind(&query.collection)
     .bind(&query.tag)
@@ -487,36 +492,81 @@ async fn get_entry(
 
 // ---------------------------------------------------------------- collections
 
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(Serialize)]
 struct CollectionDto {
+    /// Folder path, e.g. `geography/capitals`.
     name: String,
+    /// Whether entries directly in this folder are reviewed.
     enabled: bool,
+    /// Entries in this folder and every folder below it.
     entries: i64,
-    /// Never-reviewed entries.
+    /// Never-reviewed entries, below here, in enabled folders only.
     unseen: i64,
+    /// Due entries, below here, in enabled folders only.
     due_now: i64,
 }
 
+async fn load_collection_settings(
+    db: impl sqlx::SqliteExecutor<'_>,
+    user_id: i64,
+) -> AppResult<HashMap<String, bool>> {
+    let rows: Vec<(String, bool)> =
+        sqlx::query_as("SELECT name, enabled FROM collection_settings WHERE user_id = ?")
+            .bind(user_id)
+            .fetch_all(db)
+            .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// Every folder that holds entries, and every folder above those, in tree
+/// order.
 async fn list_collections(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
-    let collections: Vec<CollectionDto> = sqlx::query_as(
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        name: String,
+        entries: i64,
+        unseen: i64,
+        due_now: i64,
+    }
+    // Counts per folder, for the entries directly in it.
+    let rows: Vec<Row> = sqlx::query_as(
         r#"SELECT e.collection AS name,
-                  (d.name IS NULL) AS enabled,
                   COUNT(*) AS entries,
                   COALESCE(SUM(r.entry_id IS NULL), 0) AS unseen,
                   COALESCE(SUM(r.due <= ?), 0) AS due_now
            FROM entries e
            LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
-           LEFT JOIN disabled_collections d ON d.user_id = e.user_id AND d.name = e.collection
            WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0
              AND e.collection IS NOT NULL
-           GROUP BY e.collection
-           ORDER BY e.collection"#,
+           GROUP BY e.collection"#,
     )
     .bind(Utc::now())
     .bind(user.id)
     .fetch_all(&state.db)
     .await?;
-    Ok(Json(json!({ "collections": collections })))
+    let settings = load_collection_settings(&state.db, user.id).await?;
+
+    let mut by_name: HashMap<&str, CollectionDto> = HashMap::new();
+    for row in &rows {
+        let enabled = collections::is_enabled(&settings, &row.name);
+        for name in collections::with_ancestors(&row.name) {
+            let c = by_name.entry(name).or_insert_with(|| CollectionDto {
+                name: name.to_owned(),
+                enabled: collections::is_enabled(&settings, name),
+                entries: 0,
+                unseen: 0,
+                due_now: 0,
+            });
+            c.entries += row.entries;
+            if enabled {
+                c.unseen += row.unseen;
+                c.due_now += row.due_now;
+            }
+        }
+    }
+    let mut list: Vec<CollectionDto> = by_name.into_values().collect();
+    list.sort_by(|a, b| collections::tree_order(&a.name, &b.name));
+    Ok(Json(json!({ "collections": list })))
 }
 
 #[derive(Deserialize)]
@@ -524,25 +574,40 @@ struct SetCollection {
     enabled: bool,
 }
 
+/// Switch a folder on or off, with everything below it: settings made
+/// further down are cleared, and can be made again afterwards.
 async fn set_collection(
     State(state): State<AppState>,
     user: AuthUser,
     Path(name): Path<String>,
     Json(body): Json<SetCollection>,
 ) -> AppResult<Json<Value>> {
-    if body.enabled {
-        sqlx::query("DELETE FROM disabled_collections WHERE user_id = ? AND name = ?")
+    let name = name.trim_matches('/').to_owned();
+    if name.is_empty() {
+        return Err(AppError::BadRequest("collection name is empty".into()));
+    }
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
+        r#"DELETE FROM collection_settings
+           WHERE user_id = ? AND (name = ? OR substr(name, 1, length(?) + 1) = ? || '/')"#,
+    )
+    .bind(user.id)
+    .bind(&name)
+    .bind(&name)
+    .bind(&name)
+    .execute(&mut *tx)
+    .await?;
+    // Only keep a setting that differs from what the folder inherits.
+    let settings = load_collection_settings(&mut *tx, user.id).await?;
+    if collections::inherited(&settings, &name) != body.enabled {
+        sqlx::query("INSERT INTO collection_settings (user_id, name, enabled) VALUES (?, ?, ?)")
             .bind(user.id)
             .bind(&name)
-            .execute(&state.db)
-            .await?;
-    } else {
-        sqlx::query("INSERT OR IGNORE INTO disabled_collections (user_id, name) VALUES (?, ?)")
-            .bind(user.id)
-            .bind(&name)
-            .execute(&state.db)
+            .bind(body.enabled)
+            .execute(&mut *tx)
             .await?;
     }
+    tx.commit().await?;
     Ok(Json(json!({ "name": name, "enabled": body.enabled })))
 }
 
@@ -574,27 +639,27 @@ async fn review_queue(
     let horizon = now + Duration::hours(query.horizon_hours.unwrap_or(24).clamp(0, 24 * 14));
     let retention = user.desired_retention as f32;
 
-    let due_rows: Vec<(String,)> = sqlx::query_as(
+    let due_rows: Vec<(String,)> = sqlx::query_as(concat!(
         r#"SELECT e.id FROM entries e
-           JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
-           WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0
-             AND (e.collection IS NULL OR e.collection NOT IN
-                  (SELECT name FROM disabled_collections d WHERE d.user_id = e.user_id)) AND r.due <= ?
-           ORDER BY r.due LIMIT 1000"#,
-    )
+               JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
+               WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0
+                 AND r.due <= ? AND "#,
+        enabled_sql!(),
+        " ORDER BY r.due LIMIT 1000"
+    ))
     .bind(user.id)
     .bind(horizon)
     .fetch_all(&state.db)
     .await?;
 
-    let new_rows: Vec<(String,)> = sqlx::query_as(
+    let new_rows: Vec<(String,)> = sqlx::query_as(concat!(
         r#"SELECT e.id FROM entries e
-           LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
-           WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0
-             AND (e.collection IS NULL OR e.collection NOT IN
-                  (SELECT name FROM disabled_collections d WHERE d.user_id = e.user_id)) AND r.entry_id IS NULL
-           ORDER BY e.path"#,
-    )
+               LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
+               WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0
+                 AND r.entry_id IS NULL AND "#,
+        enabled_sql!(),
+        " ORDER BY e.path"
+    ))
     .bind(user.id)
     .fetch_all(&state.db)
     .await?;
@@ -751,13 +816,14 @@ async fn review_sync(
 async fn stats(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
     let now = Utc::now();
     let (total, unseen, due_now): (i64, i64, i64) = sqlx::query_as(
-        r#"SELECT COUNT(*),
-                  COALESCE(SUM(r.entry_id IS NULL), 0),
-                  COALESCE(SUM(r.due <= ?), 0)
-           FROM entries e LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
-           WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0
-             AND (e.collection IS NULL OR e.collection NOT IN
-                  (SELECT name FROM disabled_collections d WHERE d.user_id = e.user_id))"#,
+        concat!(
+            r#"SELECT COUNT(*),
+                      COALESCE(SUM(r.entry_id IS NULL), 0),
+                      COALESCE(SUM(r.due <= ?), 0)
+               FROM entries e LEFT JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
+               WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0 AND "#,
+            enabled_sql!()
+        ),
     )
     .bind(now)
     .bind(user.id)

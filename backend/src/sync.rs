@@ -6,6 +6,7 @@ use chrono::Utc;
 use serde::Serialize;
 use sqlx::SqlitePool;
 
+use crate::collections;
 use crate::entry;
 use crate::git::{self, RemoteSpec, SshAuth};
 use crate::sshkey;
@@ -177,7 +178,7 @@ async fn apply_snapshot(
         .bind(e.suspended)
         .bind(&e.content_hash)
         .bind(now)
-        .bind(collection_of(path))
+        .bind(collections::of_path(path))
         .execute(&mut *tx)
         .await?;
     }
@@ -201,11 +202,6 @@ async fn apply_snapshot(
         removed: (removed_before - previously_live).max(0) as u64,
         warnings,
     })
-}
-
-/// The top-level directory an entry lives in, if any.
-pub fn collection_of(path: &str) -> Option<&str> {
-    path.split_once('/').map(|(dir, _)| dir)
 }
 
 fn is_readme(path: &str) -> bool {
@@ -238,16 +234,4 @@ pub fn spawn_periodic(state: AppState, every: std::time::Duration) {
             }
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::collection_of;
-
-    #[test]
-    fn collections_are_top_level_directories() {
-        assert_eq!(collection_of("geography/canberra.md"), Some("geography"));
-        assert_eq!(collection_of("rust/deep/nested.md"), Some("rust"));
-        assert_eq!(collection_of("loose.md"), None);
-    }
 }

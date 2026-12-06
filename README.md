@@ -63,10 +63,14 @@ Canberra.
 - Anything else is a **note**: review shows its title, then reveals the full
   rendered Markdown (GFM: tables, code, task lists).
 - `suspended: true` keeps an entry out of reviews.
-- Each top-level folder of the repo is a **collection**. Collections can be
-  switched off in Library (they're on by default, including new ones) to
-  keep their entries out of reviews. Files at the repo root are always
-  included.
+- Every folder of the repo, at any depth, is a **collection**: an entry is
+  in the folder it sits in and in every folder above it. Folders can be
+  switched off in Library to keep their entries out of reviews (they're on
+  by default, including new ones). Switching a folder switches everything
+  inside it, and a subfolder can then be switched back on its own: the
+  nearest folder with a setting decides. So `geography` off and
+  `geography/capitals` on reviews only the capitals. Files at the repo root
+  are always included.
 - Files without front matter or without an `id` are skipped and listed as
   warnings in Settings (a plain `README.md` is ignored silently).
 
@@ -216,9 +220,9 @@ All routes are under `/api` and, except login, need `Authorization: Bearer <toke
 | GET / PUT | `/repo` | `{url, branch?, access_token?, ssh_private_key?}`; omit a secret to keep it, `null` removes it |
 | POST | `/repo/ssh-key` | generate a new Ed25519 deploy key; returns the repo with `ssh_public_key` |
 | POST | `/repo/sync` | fetch and re-import now |
-| GET | `/collections` | top-level folders with counts and `enabled` |
-| PUT | `/collections/{name}` | `{enabled}` |
-| GET | `/entries?q=&tag=&collection=` | list |
+| GET | `/collections` | every folder (and the folders above it) with counts, subfolders included, and `enabled` |
+| PUT | `/collections/{name}` | `{enabled}`; `name` is the folder path with `/` encoded as `%2F`; clears the settings of folders inside it |
+| GET | `/entries?q=&tag=&collection=` | list; `collection` includes its subfolders |
 | GET | `/entries/{id}` | one entry and its review state |
 | GET | `/review/queue?horizon_hours=24` | due items and every unseen item, each with interval previews |
 | POST | `/review/sync` | `{reviews: [{id, entry_id, rating 1-4, reviewed_at}]}` |

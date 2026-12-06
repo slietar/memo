@@ -4,6 +4,7 @@ import * as store from '../db';
 import { refreshPending, syncNow } from '../sync';
 import { Markdown } from './Markdown';
 import { faces } from '../faces';
+import { isInCollection, treeLabel, treeOrder, withAncestors } from '../collections';
 import { Practice } from './Practice';
 
 const RATINGS: {
@@ -110,9 +111,7 @@ export function Review({ syncing }: { syncing: boolean }) {
   // Items in the chosen collection, before the new/review split, so the tabs
   // can show counts.
   const inCollection = useMemo(
-    () =>
-      items?.filter((it) => !filter.collection || it.entry.collection === filter.collection) ??
-      null,
+    () => items?.filter((it) => isInCollection(it.entry.collection, filter.collection)) ?? null,
     [items, filter.collection],
   );
   const counts = useMemo(() => {
@@ -121,24 +120,27 @@ export function Review({ syncing }: { syncing: boolean }) {
   }, [inCollection]);
   const visible = useMemo(() => {
     const v =
-      inMode?.filter((it) => !filter.collection || it.entry.collection === filter.collection) ??
-      null;
+      inMode?.filter((it) => isInCollection(it.entry.collection, filter.collection)) ?? null;
     if (!v || !retryFirst) return v;
     return [...v.filter((it) => it.requeuedAt), ...v.filter((it) => !it.requeuedAt)];
   }, [inMode, filter.collection, retryFirst]);
   const requeued = visible?.filter((it) => it.requeuedAt).length ?? 0;
 
-  // Every enabled collection with its count for the chosen tab, plus the
-  // selected one so the picker never loses it.
+  // Every enabled collection with its count for the chosen tab (a folder
+  // counts what's inside it too), plus the selected one so the picker never
+  // loses it. In tree order, with nested folders indented.
   const collections = useMemo(() => {
     const byName = new Map<string, number>();
     for (const it of inMode ?? []) {
       const c = it.entry.collection;
-      if (c) byName.set(c, (byName.get(c) ?? 0) + 1);
+      if (c) for (const name of withAncestors(c)) byName.set(name, (byName.get(name) ?? 0) + 1);
     }
     if (filter.collection && !byName.has(filter.collection)) byName.set(filter.collection, 0);
     for (const c of allCollections) if (!byName.has(c)) byName.set(c, 0);
-    return [...byName].sort(([a], [b]) => a.localeCompare(b));
+    const listed = new Set(byName.keys());
+    return [...byName]
+      .sort(([a], [b]) => treeOrder(a, b))
+      .map(([name, n]) => ({ name, n, ...treeLabel(name, listed) }));
   }, [inMode, filter.collection, allCollections]);
 
   const current = visible?.[0];
@@ -197,9 +199,10 @@ export function Review({ syncing }: { syncing: boolean }) {
         onChange={(e) => setFilter({ collection: e.target.value })}
       >
         <option value="">All collections ({inMode.length})</option>
-        {collections.map(([name, n]) => (
+        {collections.map(({ name, n, label, depth }) => (
           <option key={name} value={name}>
-            {name} ({n})
+            {'\u00a0\u00a0\u00a0'.repeat(depth)}
+            {label} ({n})
           </option>
         ))}
       </select>

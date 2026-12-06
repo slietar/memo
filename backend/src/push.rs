@@ -221,13 +221,13 @@ pub async fn send_to_user(
 /// Reviews due now, with the same rules as the review queue (suspended,
 /// deleted and disabled collections excluded).
 pub async fn due_count(db: &SqlitePool, user_id: i64, now: DateTime<Utc>) -> anyhow::Result<i64> {
-    Ok(sqlx::query_scalar(
+    Ok(sqlx::query_scalar(concat!(
         r#"SELECT COUNT(*)
-           FROM entries e JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
-           WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0 AND r.due <= ?
-             AND (e.collection IS NULL OR e.collection NOT IN
-                  (SELECT name FROM disabled_collections d WHERE d.user_id = e.user_id))"#,
-    )
+               FROM entries e JOIN review_state r ON r.user_id = e.user_id AND r.entry_id = e.id
+               WHERE e.user_id = ? AND e.deleted_at IS NULL AND e.suspended = 0 AND r.due <= ?
+                 AND "#,
+        crate::collections::enabled_sql!()
+    ))
     .bind(user_id)
     .bind(now)
     .fetch_one(db)

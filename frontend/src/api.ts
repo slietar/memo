@@ -13,7 +13,7 @@ export interface Entry {
   prompt: string | null;
   response: string | null;
   updated_at: string;
-  /** Top-level folder in the repo, or null for files at the root. */
+  /** Folder the file is in (`geography/capitals`), or null at the repo root. */
   collection: string | null;
 }
 
@@ -109,17 +109,23 @@ export interface EntrySummary {
   title: string;
   tags: string[];
   due: string | null;
-  /** Top-level folder, or null for files at the repo root. */
+  /** Folder the file is in (`geography/capitals`), or null at the repo root. */
   collection: string | null;
   /** False when the entry's collection is turned off. */
   enabled: boolean;
 }
 
+/** A folder of the repo, at any depth. */
 export interface Collection {
+  /** Folder path, e.g. `geography/capitals`. */
   name: string;
+  /** Whether entries directly in this folder are reviewed. */
   enabled: boolean;
+  /** Entries in this folder and every folder below it. */
   entries: number;
+  /** Never-reviewed entries below here, in enabled folders only. */
   unseen: number;
+  /** Due entries below here, in enabled folders only. */
   due_now: number;
 }
 

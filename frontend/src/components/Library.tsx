@@ -1,5 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  type CSSProperties,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { api, type Collection, type Entry, type EntrySummary } from '../api';
+import { isInCollection, treeLabel } from '../collections';
 import { syncNow } from '../sync';
 import { Markdown } from './Markdown';
 
@@ -55,19 +63,28 @@ export function Library() {
     return () => clearTimeout(t);
   }, [query, loadEntries]);
 
+  // Switching a folder switches everything inside it too.
   async function toggle(c: Collection) {
     const enabled = !c.enabled;
-    setCollections((cs) => cs.map((x) => (x.name === c.name ? { ...x, enabled } : x)));
+    const before = collections;
+    setCollections((cs) => cs.map((x) => (isInCollection(x.name, c.name) ? { ...x, enabled } : x)));
     try {
       await api.setCollection(c.name, enabled);
       await loadEntries(query);
+      // Counts changed with what's enabled.
+      void api
+        .collections()
+        .then((r) => setCollections(r.collections))
+        .catch(() => {});
       // Refresh the offline review queue to match.
       void syncNow();
     } catch {
-      setCollections((cs) => cs.map((x) => (x.name === c.name ? { ...x, enabled: !enabled } : x)));
+      setCollections(before);
       setError('Changing collections needs a connection.');
     }
   }
+
+  const listed = new Set(collections.map((c) => c.name));
 
   return (
     <div className={`library ${open ? 'has-open' : ''}`}>
@@ -76,27 +93,32 @@ export function Library() {
           <section className="collections">
             <h2>Collections</h2>
             <ul>
-              {collections.map((c) => (
-                <li key={c.name}>
-                  <label className="switch-row">
-                    <span>
-                      <span className="collection-name">{c.name}</span>
-                      <span className="muted small">
-                        {' '}
-                        {c.entries} {c.entries === 1 ? 'entry' : 'entries'}
-                        {c.enabled && c.due_now > 0 && ` · ${c.due_now} due`}
+              {collections.map((c) => {
+                const { label, depth } = treeLabel(c.name, listed);
+                return (
+                  <li key={c.name}>
+                    <label className="switch-row" style={{ '--depth': depth } as CSSProperties}>
+                      <span>
+                        <span className={`collection-name ${depth > 0 ? 'nested' : ''}`}>
+                          {label}
+                        </span>
+                        <span className="muted small">
+                          {' '}
+                          {c.entries} {c.entries === 1 ? 'entry' : 'entries'}
+                          {c.enabled && c.due_now > 0 && ` · ${c.due_now} due`}
+                        </span>
                       </span>
-                    </span>
-                    <input
-                      type="checkbox"
-                      role="switch"
-                      className="switch"
-                      checked={c.enabled}
-                      onChange={() => void toggle(c)}
-                    />
-                  </label>
-                </li>
-              ))}
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        className="switch"
+                        checked={c.enabled}
+                        onChange={() => void toggle(c)}
+                      />
+                    </label>
+                  </li>
+                );
+              })}
             </ul>
           </section>
         )}

@@ -1,5 +1,6 @@
 mod api;
 mod auth;
+mod collections;
 mod entry;
 mod error;
 mod git;
