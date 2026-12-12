@@ -95,6 +95,7 @@ export function Settings({
 
   return (
     <div className="settings">
+      <h1 className="page-title">Settings</h1>
       <section>
         <h2>Content repository</h2>
         <p className="muted small">

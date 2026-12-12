@@ -171,6 +171,10 @@ export function Practice({
       </div>
 
       <article className="card" onClick={() => !revealed && setRevealed(true)}>
+        <header className="card-head">
+          <span>{shown.collection ?? 'Unfiled'}</span>
+          <span className="card-kind">{shown.kind}</span>
+        </header>
         <Markdown>{front}</Markdown>
         {revealed && back && (
           <>
