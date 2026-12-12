@@ -61,6 +61,7 @@ if [ ! -d "$dir/.git" ]; then
 fi
 
 cd "$dir"
+umask 077
 if [ -n "$domain" ]; then
   { grep -v '^MEMO_DOMAIN=' .env 2>/dev/null || true; echo "MEMO_DOMAIN=$domain"; } > .env.tmp
   chmod 600 .env.tmp && mv .env.tmp .env
@@ -75,7 +76,7 @@ set -e
 
 if [ -n "${MEMO_GITHUB_CLIENT_ID:-}" ] && [ -n "${MEMO_GITHUB_CLIENT_SECRET:-}" ]; then
   printf '%s\n%s\n' "$MEMO_GITHUB_CLIENT_ID" "$MEMO_GITHUB_CLIENT_SECRET" |
-    ssh "$host" "cd $(q "$dir") && read -r id && read -r secret &&
+    ssh "$host" "cd $(q "$dir") && umask 077 && read -r id && read -r secret &&
       { grep -v '^MEMO_GITHUB_CLIENT_' .env || true
         printf 'MEMO_GITHUB_CLIENT_ID=%s\nMEMO_GITHUB_CLIENT_SECRET=%s\n' \"\$id\" \"\$secret\"; } > .env.tmp &&
       chmod 600 .env.tmp && mv .env.tmp .env"
