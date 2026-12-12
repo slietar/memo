@@ -7,7 +7,6 @@ mod git;
 mod github;
 mod push;
 mod scheduler;
-mod sshkey;
 mod state;
 mod sync;
 
@@ -56,6 +55,11 @@ struct Cli {
         hide_env_values = true
     )]
     github_client_secret: Option<String>,
+
+    /// For a GitHub App: its URL name (github.com/apps/<slug>), to link users
+    /// to the page where they choose which repos it can read.
+    #[arg(long, env = "MEMO_GITHUB_APP_SLUG", global = true)]
+    github_app_slug: Option<String>,
 
     #[command(subcommand)]
     command: Command,
@@ -117,7 +121,11 @@ async fn main() -> anyhow::Result<()> {
         non_empty(cli.github_client_id),
         non_empty(cli.github_client_secret),
     ) {
-        (Some(id), Some(secret)) => Some(github::GitHubOAuth::new(id, secret)?),
+        (Some(id), Some(secret)) => Some(github::GitHubOAuth::new(
+            id,
+            secret,
+            non_empty(cli.github_app_slug),
+        )?),
         (None, None) => None,
         _ => anyhow::bail!("set both MEMO_GITHUB_CLIENT_ID and MEMO_GITHUB_CLIENT_SECRET"),
     };
@@ -229,7 +237,7 @@ async fn user_command(state: &AppState, command: UserCommand) -> anyhow::Result<
         }
         UserCommand::List => {
             let users: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
-                "SELECT u.username, u.github_login, r.url FROM users u LEFT JOIN repos r ON r.user_id = u.id ORDER BY u.username",
+                "SELECT u.username, u.github_login, r.full_name FROM users u LEFT JOIN repos r ON r.user_id = u.id ORDER BY u.username",
             )
             .fetch_all(&state.db)
             .await?;

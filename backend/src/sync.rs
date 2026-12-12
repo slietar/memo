@@ -8,8 +8,8 @@ use sqlx::SqlitePool;
 
 use crate::collections;
 use crate::entry;
-use crate::git::{self, RemoteSpec, SshAuth};
-use crate::sshkey;
+use crate::git::{self, RemoteSpec};
+use crate::github;
 use crate::state::AppState;
 
 #[derive(Debug, Clone, Serialize)]
@@ -28,10 +28,18 @@ pub struct SyncReport {
 
 #[derive(sqlx::FromRow)]
 struct RepoRow {
-    url: String,
+    full_name: String,
     branch: Option<String>,
-    access_token: Option<String>,
-    ssh_private_key: Option<String>,
+}
+
+async fn record_error(state: &AppState, user_id: i64, msg: &str) -> anyhow::Result<()> {
+    sqlx::query("UPDATE repos SET last_error = ?, last_synced_at = ? WHERE user_id = ?")
+        .bind(msg)
+        .bind(Utc::now())
+        .bind(user_id)
+        .execute(&state.db)
+        .await?;
+    Ok(())
 }
 
 pub async fn sync_user(state: &AppState, user_id: i64) -> anyhow::Result<SyncReport> {
@@ -39,30 +47,31 @@ pub async fn sync_user(state: &AppState, user_id: i64) -> anyhow::Result<SyncRep
     let lock = state.sync_lock(user_id).await;
     let _guard = lock.lock().await;
 
-    let repo: RepoRow = sqlx::query_as(
-        "SELECT url, branch, access_token, ssh_private_key FROM repos WHERE user_id = ?",
-    )
-    .bind(user_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| anyhow::anyhow!("no repository configured"))?;
+    let repo: RepoRow = sqlx::query_as("SELECT full_name, branch FROM repos WHERE user_id = ?")
+        .bind(user_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no repository configured"))?;
+
+    // Kept as an `AppError` inside the `anyhow::Error`, so the API can tell
+    // the user to sign in again.
+    let token = match github::user_token(state, user_id).await {
+        Ok(t) => t,
+        Err(e) => {
+            record_error(state, user_id, &e.to_string()).await?;
+            return Err(e.into());
+        }
+    };
 
     let repo_dir = state.data_dir.join("repos").join(format!("{user_id}.git"));
-    let key_files = match &repo.ssh_private_key {
-        Some(key) => Some(sshkey::write_key_file(&state.data_dir, user_id, key)?),
-        None => None,
-    };
+    let url = format!("https://github.com/{}.git", repo.full_name);
     let fetched = tokio::task::spawn_blocking(move || {
         git::fetch_snapshot(
             &repo_dir,
             &RemoteSpec {
-                url: &repo.url,
+                url: &url,
                 branch: repo.branch.as_deref(),
-                token: repo.access_token.as_deref(),
-                ssh: key_files.as_ref().map(|(key_file, known_hosts)| SshAuth {
-                    key_file,
-                    known_hosts,
-                }),
+                token: Some(&token),
             },
         )
     })
@@ -71,13 +80,7 @@ pub async fn sync_user(state: &AppState, user_id: i64) -> anyhow::Result<SyncRep
     let snapshot = match fetched {
         Ok(s) => s,
         Err(e) => {
-            let msg = format!("{e:#}");
-            sqlx::query("UPDATE repos SET last_error = ?, last_synced_at = ? WHERE user_id = ?")
-                .bind(&msg)
-                .bind(Utc::now())
-                .bind(user_id)
-                .execute(&state.db)
-                .await?;
+            record_error(state, user_id, &format!("{e:#}")).await?;
             return Err(e);
         }
     };

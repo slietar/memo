@@ -26,45 +26,18 @@ pub struct RemoteSpec<'a> {
     pub url: &'a str,
     pub branch: Option<&'a str>,
     /// HTTPS token, sent as the password with username `x-access-token`
-    /// (works for GitHub, and for GitLab/Gitea personal access tokens).
+    /// (the user's GitHub token).
     pub token: Option<&'a str>,
-    /// For SSH URLs: authenticate with this deploy key only.
-    pub ssh: Option<SshAuth<'a>>,
-}
-
-pub struct SshAuth<'a> {
-    /// Unencrypted OpenSSH private key file, mode 0600.
-    pub key_file: &'a Path,
-    /// Memo's own known_hosts. Host keys are trusted on first use.
-    pub known_hosts: &'a Path,
-}
-
-fn shell_quote(path: &Path) -> String {
-    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
 
 /// Blocking: call from `spawn_blocking`.
 pub fn fetch_snapshot(repo_dir: &Path, remote: &RemoteSpec<'_>) -> anyhow::Result<Snapshot> {
-    let mut repo = if repo_dir.exists() {
+    let repo = if repo_dir.exists() {
         gix::open(repo_dir).context("opening local mirror")?
     } else {
         std::fs::create_dir_all(repo_dir)?;
         gix::init_bare(repo_dir).context("creating local mirror")?
     };
-
-    if let Some(ssh) = &remote.ssh {
-        // gix shells out to `ssh`; point it at the deploy key and nothing else
-        // (no agent keys, no prompts).
-        let command = format!(
-            "ssh -i {} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile={}",
-            shell_quote(ssh.key_file),
-            shell_quote(ssh.known_hosts),
-        );
-        let mut config = repo.config_snapshot_mut();
-        config.set_value(&gix::config::tree::Core::SSH_COMMAND, command.as_str())?;
-        config.set_value(&gix::config::tree::Ssh::VARIANT, "ssh")?;
-        config.commit()?;
-    }
 
     let source = match remote.branch {
         Some(b) if !b.is_empty() => format!("refs/heads/{b}"),

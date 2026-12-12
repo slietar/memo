@@ -11,6 +11,10 @@ pub enum AppError {
     NotFound(String),
     #[error("{0}")]
     BadRequest(String),
+    /// The user's GitHub token is missing, expired or revoked. Not a 401,
+    /// which would sign them out of Memo.
+    #[error("{0}")]
+    GitHubAuth(String),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -33,6 +37,7 @@ impl IntoResponse for AppError {
             AppError::Unauthorized => StatusCode::UNAUTHORIZED,
             AppError::NotFound(_) => StatusCode::NOT_FOUND,
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
+            AppError::GitHubAuth(_) => StatusCode::FORBIDDEN,
             AppError::Internal(e) => {
                 tracing::error!("{e:#}");
                 StatusCode::INTERNAL_SERVER_ERROR
@@ -42,7 +47,8 @@ impl IntoResponse for AppError {
             AppError::Internal(_) => "internal error".to_string(),
             other => other.to_string(),
         };
-        (status, Json(json!({ "error": message }))).into_response()
+        let code = matches!(self, AppError::GitHubAuth(_)).then_some("github_reauth");
+        (status, Json(json!({ "error": message, "code": code }))).into_response()
     }
 }
 

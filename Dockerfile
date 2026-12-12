@@ -35,9 +35,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 
 # ---- runtime
 FROM debian:bookworm-slim
-# ssh is used to fetch repos with deploy keys; tini reaps those processes.
+# tini forwards signals and reaps child processes.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates openssh-client tini \
+        ca-certificates tini \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --create-home --home-dir /home/memo --uid 10001 memo \
     && mkdir /data && chown memo:memo /data
