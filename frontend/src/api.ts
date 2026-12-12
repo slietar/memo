@@ -64,6 +64,8 @@ export interface ReviewSyncResult {
 export interface Me {
   id: number;
   username: string;
+  /** GitHub account used to sign in. */
+  github_login: string | null;
   desired_retention: number;
   /** Backlog reminders: ping once this many cards are due. */
   notify_enabled: boolean;
@@ -75,7 +77,7 @@ export interface Me {
   timezone: string;
 }
 
-export type MePatch = Partial<Omit<Me, 'id' | 'username'>>;
+export type MePatch = Partial<Omit<Me, 'id' | 'username' | 'github_login'>>;
 
 export interface PushReport {
   sent: number;
@@ -142,6 +144,34 @@ export const getToken = () => localStorage.getItem(TOKEN_KEY);
 export const setToken = (t: string | null) =>
   t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY);
 
+/** Why the last GitHub sign-in failed, as sent back by the server. */
+export type AuthError =
+  | 'not_allowed'
+  | 'cancelled'
+  | 'not_configured'
+  | 'state_mismatch'
+  | 'github_failed'
+  | 'server_error'
+  | 'invalid_request';
+
+/**
+ * After "Sign in with GitHub", the server redirects to `/#token=...` or
+ * `/#auth_error=...`. Stores the token, removes the fragment from the URL and
+ * history, and returns the error if there was one. Call once, at startup.
+ */
+export function takeAuthRedirect(): AuthError | null {
+  const params = new URLSearchParams(location.hash.slice(1));
+  const token = params.get('token');
+  const error = params.get('auth_error') as AuthError | null;
+  if (!token && !error) return null;
+  history.replaceState(null, '', location.pathname + location.search);
+  if (token) setToken(token);
+  return error;
+}
+
+/** Starts the GitHub OAuth flow (a full-page navigation). */
+export const GITHUB_SIGN_IN_URL = '/api/auth/github';
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -164,7 +194,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (res.status === 401 && path !== '/auth/login') {
+  if (res.status === 401) {
     window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
   }
   if (!res.ok) {
@@ -180,8 +210,6 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 export const api = {
-  login: (username: string, password: string) =>
-    request<{ token: string }>('POST', '/auth/login', { username, password }),
   logout: () => request<unknown>('POST', '/auth/logout'),
   me: () => request<Me>('GET', '/me'),
   updateMe: (patch: MePatch) => request<unknown>('PATCH', '/me', patch),

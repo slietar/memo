@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, getToken, setToken, UNAUTHORIZED_EVENT, type Me } from './api';
+import { api, getToken, setToken, takeAuthRedirect, UNAUTHORIZED_EVENT, type Me } from './api';
 import { clearAll } from './db';
 import { refreshPush } from './push';
 import { applyUpdate, dismissUpdate, onUpdateAvailable } from './update';
@@ -12,6 +12,10 @@ import { Settings } from './components/Settings';
 type Tab = 'review' | 'library' | 'settings';
 
 const ME_KEY = 'memo.me';
+
+// Back from GitHub: keep the token, or the reason it failed. Outside the
+// component so it runs once, before the first render.
+const authError = takeAuthRedirect();
 const TABS: Tab[] = ['review', 'library', 'settings'];
 
 /** `?tab=review` (from a notification) picks the tab once, then is dropped. */
@@ -86,7 +90,7 @@ export default function App() {
     void startAutoSync();
   }, [signedIn]);
 
-  if (!signedIn) return <Login onLogin={() => setSignedIn(true)} />;
+  if (!signedIn) return <Login error={authError} />;
 
   return (
     <div className="app">

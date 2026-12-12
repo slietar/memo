@@ -4,6 +4,7 @@ mod collections;
 mod entry;
 mod error;
 mod git;
+mod github;
 mod push;
 mod scheduler;
 mod sshkey;
@@ -43,6 +44,19 @@ struct Cli {
     )]
     vapid_subject: String,
 
+    /// Client ID of the GitHub OAuth app used to sign in.
+    #[arg(long, env = "MEMO_GITHUB_CLIENT_ID", global = true)]
+    github_client_id: Option<String>,
+
+    /// Client secret of the GitHub OAuth app.
+    #[arg(
+        long,
+        env = "MEMO_GITHUB_CLIENT_SECRET",
+        global = true,
+        hide_env_values = true
+    )]
+    github_client_secret: Option<String>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -71,10 +85,14 @@ enum Command {
 
 #[derive(Subcommand)]
 enum UserCommand {
-    /// Create a user. Reads the password from MEMO_PASSWORD or prompts on stdin.
-    Add { username: String },
-    /// Set a user's password.
-    Passwd { username: String },
+    /// Allow a GitHub account to sign in, as a new user named after it.
+    Add { github_login: String },
+    /// Let an existing user sign in with a different GitHub account. Signs
+    /// out their sessions.
+    Github {
+        username: String,
+        github_login: String,
+    },
     /// List users.
     List,
 }
@@ -93,7 +111,22 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("creating {}", cli.data_dir.display()))?;
     let db = open_db(&cli.data_dir).await?;
     let push = push::Push::load(&db, cli.vapid_subject.clone()).await?;
-    let state = AppState::new(db, cli.data_dir.clone(), push);
+    // compose.yaml passes unset variables as empty strings.
+    let non_empty = |v: Option<String>| v.filter(|v| !v.trim().is_empty());
+    let github = match (
+        non_empty(cli.github_client_id),
+        non_empty(cli.github_client_secret),
+    ) {
+        (Some(id), Some(secret)) => Some(github::GitHubOAuth::new(id, secret)?),
+        (None, None) => None,
+        _ => anyhow::bail!("set both MEMO_GITHUB_CLIENT_ID and MEMO_GITHUB_CLIENT_SECRET"),
+    };
+    if github.is_none() && matches!(cli.command, Command::Serve { .. }) {
+        tracing::warn!(
+            "MEMO_GITHUB_CLIENT_ID and MEMO_GITHUB_CLIENT_SECRET are not set: nobody can sign in"
+        );
+    }
+    let state = AppState::new(db, cli.data_dir.clone(), push, github);
 
     match cli.command {
         Command::Serve {
@@ -151,55 +184,61 @@ async fn user_id(state: &AppState, username: &str) -> anyhow::Result<i64> {
         .with_context(|| format!("no user `{username}`"))
 }
 
-fn read_password() -> anyhow::Result<String> {
-    if let Ok(p) = std::env::var("MEMO_PASSWORD") {
-        return Ok(p);
-    }
-    eprint!("Password: ");
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line)?;
-    let password = line.trim_end_matches(['\r', '\n']).to_string();
-    anyhow::ensure!(
-        password.len() >= 8,
-        "password must be at least 8 characters"
-    );
-    Ok(password)
+/// GitHub logins: alphanumerics and single hyphens, at most 39 characters.
+fn check_github_login(login: &str) -> anyhow::Result<()> {
+    let valid = !login.is_empty()
+        && login.len() <= 39
+        && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && !login.starts_with('-');
+    anyhow::ensure!(valid, "`{login}` is not a GitHub login");
+    Ok(())
 }
 
 async fn user_command(state: &AppState, command: UserCommand) -> anyhow::Result<()> {
     match command {
-        UserCommand::Add { username } => {
-            let hash = auth::hash_password(&read_password()?)?;
-            sqlx::query("INSERT INTO users (username, password_hash) VALUES (?, ?)")
-                .bind(&username)
-                .bind(hash)
+        UserCommand::Add { github_login } => {
+            check_github_login(&github_login)?;
+            sqlx::query("INSERT INTO users (username, github_login) VALUES (?, ?)")
+                .bind(&github_login)
+                .bind(&github_login)
                 .execute(&state.db)
                 .await
-                .with_context(|| format!("creating `{username}` (does it already exist?)"))?;
-            println!("created {username}");
+                .with_context(|| format!("creating `{github_login}` (does it already exist?)"))?;
+            println!("created {github_login}; they can now sign in with GitHub");
         }
-        UserCommand::Passwd { username } => {
+        UserCommand::Github {
+            username,
+            github_login,
+        } => {
+            check_github_login(&github_login)?;
             let id = user_id(state, &username).await?;
-            let hash = auth::hash_password(&read_password()?)?;
-            sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
-                .bind(hash)
+            // The id is filled in again by the next sign-in.
+            sqlx::query("UPDATE users SET github_login = ?, github_id = NULL WHERE id = ?")
+                .bind(&github_login)
                 .bind(id)
                 .execute(&state.db)
-                .await?;
+                .await
+                .with_context(|| format!("`{github_login}` is already another user's"))?;
             sqlx::query("DELETE FROM sessions WHERE user_id = ?")
                 .bind(id)
                 .execute(&state.db)
                 .await?;
-            println!("password updated; existing sessions signed out");
+            println!(
+                "{username} now signs in as GitHub user {github_login}; existing sessions signed out"
+            );
         }
         UserCommand::List => {
-            let users: Vec<(String, Option<String>)> = sqlx::query_as(
-                "SELECT u.username, r.url FROM users u LEFT JOIN repos r ON r.user_id = u.id ORDER BY u.username",
+            let users: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT u.username, u.github_login, r.url FROM users u LEFT JOIN repos r ON r.user_id = u.id ORDER BY u.username",
             )
             .fetch_all(&state.db)
             .await?;
-            for (name, url) in users {
-                println!("{name}\t{}", url.unwrap_or_else(|| "(no repo)".into()));
+            for (name, github, url) in users {
+                println!(
+                    "{name}\tgithub:{}\t{}",
+                    github.unwrap_or_else(|| "(none)".into()),
+                    url.unwrap_or_else(|| "(no repo)".into())
+                );
             }
         }
     }

@@ -1,9 +1,13 @@
 # Production deployment: Memo behind Caddy, which gets and renews HTTPS
 # certificates automatically.
 #
-#   echo "MEMO_DOMAIN=memo.example.com" > .env
+#   cat > .env <<EOF
+#   MEMO_DOMAIN=memo.example.com
+#   MEMO_GITHUB_CLIENT_ID=...
+#   MEMO_GITHUB_CLIENT_SECRET=...
+#   EOF
 #   docker compose up -d --build
-#   docker compose exec memo memo-server user add simon
+#   docker compose exec memo memo-server user add <github-login>
 #
 # The domain's DNS must point at this machine, and ports 80 and 443 must be
 # reachable from the internet.
@@ -20,6 +24,10 @@ services:
       MEMO_SYNC_INTERVAL_MINUTES: "30"
       # Contact sent to push services with notifications.
       MEMO_VAPID_SUBJECT: https://${MEMO_DOMAIN:?set MEMO_DOMAIN in .env}
+      # GitHub OAuth app used to sign in. Its callback URL must be
+      # https://<MEMO_DOMAIN>/api/auth/github/callback.
+      MEMO_GITHUB_CLIENT_ID: ${MEMO_GITHUB_CLIENT_ID:-}
+      MEMO_GITHUB_CLIENT_SECRET: ${MEMO_GITHUB_CLIENT_SECRET:-}
 
   caddy:
     image: caddy:2

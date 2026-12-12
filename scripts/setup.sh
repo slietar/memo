@@ -12,6 +12,9 @@
 #   MEMO_HOST        SSH host, if not given as an argument
 #   MEMO_REMOTE_DIR  checkout on the server (default: memo, i.e. ~/memo)
 #   MEMO_DOMAIN      public domain for Caddy (required the first time)
+#   MEMO_GITHUB_CLIENT_ID, MEMO_GITHUB_CLIENT_SECRET
+#                    GitHub OAuth app used to sign in (required the first
+#                    time; sent over stdin, never on a command line)
 #   MEMO_REPO        git URL to clone (default: this checkout's origin)
 set -eu
 
@@ -59,19 +62,32 @@ fi
 
 cd "$dir"
 if [ -n "$domain" ]; then
-  echo "MEMO_DOMAIN=$domain" > .env
+  { grep -v '^MEMO_DOMAIN=' .env 2>/dev/null || true; echo "MEMO_DOMAIN=$domain"; } > .env.tmp
+  chmod 600 .env.tmp && mv .env.tmp .env
 elif [ ! -f .env ]; then
   echo "MEMO_DOMAIN is not set and $dir/.env doesn't exist yet." >&2
   exit 1
 fi
-echo "--> Using $(cat .env)"
 REMOTE
 status=$?
 set -e
 [ "$status" -eq 0 ] || exit "$status"
 
+if [ -n "${MEMO_GITHUB_CLIENT_ID:-}" ] && [ -n "${MEMO_GITHUB_CLIENT_SECRET:-}" ]; then
+  printf '%s\n%s\n' "$MEMO_GITHUB_CLIENT_ID" "$MEMO_GITHUB_CLIENT_SECRET" |
+    ssh "$host" "cd $(q "$dir") && read -r id && read -r secret &&
+      { grep -v '^MEMO_GITHUB_CLIENT_' .env || true
+        printf 'MEMO_GITHUB_CLIENT_ID=%s\nMEMO_GITHUB_CLIENT_SECRET=%s\n' \"\$id\" \"\$secret\"; } > .env.tmp &&
+      chmod 600 .env.tmp && mv .env.tmp .env"
+fi
+ssh "$host" "cd $(q "$dir") && echo '--> Using:' && sed 's/^\(MEMO_GITHUB_CLIENT_SECRET=\).*/\1(hidden)/' .env"
+ssh "$host" "grep -q '^MEMO_GITHUB_CLIENT_SECRET=.' $(q "$dir")/.env" || {
+  echo "warning: no GitHub OAuth app in .env, so nobody can sign in. Set" >&2
+  echo "MEMO_GITHUB_CLIENT_ID and MEMO_GITHUB_CLIENT_SECRET and run setup.sh again." >&2
+}
+
 scripts/update.sh "$host"
 
 echo
-echo "Done. Create your first user with:"
-echo "  scripts/add-user.sh $host <username>"
+echo "Done. Allow your GitHub account to sign in with:"
+echo "  scripts/add-user.sh $host <github-login>"
