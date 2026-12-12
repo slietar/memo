@@ -466,12 +466,24 @@ async fn find_user(db: &SqlitePool, account: &GitHubUser) -> anyhow::Result<Opti
     .await?;
     let Some(id) = id else { return Ok(None) };
 
+    let mut tx = db.begin().await?;
+    // A login belongs to one GitHub account at a time. If this account was
+    // renamed to a login that was added for a user who never signed in, that
+    // entry meant this account: drop it rather than fail on the unique index.
+    sqlx::query(
+        "UPDATE users SET github_login = NULL WHERE id != ? AND github_id IS NULL AND github_login = ? COLLATE NOCASE",
+    )
+    .bind(id)
+    .bind(&account.login)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("UPDATE users SET github_id = ?, github_login = ? WHERE id = ?")
         .bind(account.id)
         .bind(&account.login)
         .bind(id)
-        .execute(db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(Some(id))
 }
 
@@ -530,6 +542,18 @@ mod tests {
         assert_eq!(find_user(&db, &account(7, "slietar")).await.unwrap(), None);
         // Nor does an account nobody added.
         assert_eq!(find_user(&db, &account(8, "old")).await.unwrap(), None);
+
+        // Renamed to a login that was added for a user who never signed in:
+        // still the same user, and that unused entry is dropped.
+        sqlx::query("INSERT INTO users (username, github_login) VALUES ('new', 'taken')")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            find_user(&db, &account(42, "Taken")).await.unwrap(),
+            Some(1)
+        );
+        assert_eq!(find_user(&db, &account(9, "taken")).await.unwrap(), None);
     }
 
     #[test]

@@ -62,6 +62,7 @@ if [ ! -d "$dir/.git" ]; then
 fi
 
 cd "$dir"
+umask 077
 if [ -n "$domain" ]; then
   { grep -v '^MEMO_DOMAIN=' .env 2>/dev/null || true; echo "MEMO_DOMAIN=$domain"; } > .env.tmp
   chmod 600 .env.tmp && mv .env.tmp .env
@@ -75,11 +76,14 @@ set -e
 [ "$status" -eq 0 ] || exit "$status"
 
 if [ -n "${MEMO_GITHUB_CLIENT_ID:-}" ] && [ -n "${MEMO_GITHUB_CLIENT_SECRET:-}" ]; then
+  # An empty slug keeps the one already in .env (it isn't secret, and an
+  # OAuth app has none).
   printf '%s\n%s\n%s\n' "$MEMO_GITHUB_CLIENT_ID" "$MEMO_GITHUB_CLIENT_SECRET" "${MEMO_GITHUB_APP_SLUG:-}" |
-    ssh "$host" "cd $(q "$dir") && read -r id && read -r secret && read -r slug;
+    ssh "$host" "cd $(q "$dir") && umask 077 && read -r id && read -r secret && { read -r slug || true; } &&
+      if [ -z \"\$slug\" ]; then slug=\$(sed -n 's/^MEMO_GITHUB_APP_SLUG=//p' .env); fi &&
       { grep -v '^MEMO_GITHUB_' .env || true
         printf 'MEMO_GITHUB_CLIENT_ID=%s\nMEMO_GITHUB_CLIENT_SECRET=%s\nMEMO_GITHUB_APP_SLUG=%s\n' \"\$id\" \"\$secret\" \"\$slug\"; } > .env.tmp &&
-      chmod 600 .env.tmp && mv .env.tmp .env"
+      mv .env.tmp .env"
 fi
 ssh "$host" "cd $(q "$dir") && echo '--> Using:' && sed 's/^\(MEMO_GITHUB_CLIENT_SECRET=\).*/\1(hidden)/' .env"
 ssh "$host" "grep -q '^MEMO_GITHUB_CLIENT_SECRET=.' $(q "$dir")/.env" || {
