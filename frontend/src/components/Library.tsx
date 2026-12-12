@@ -14,6 +14,8 @@ import { Markdown } from './Markdown';
 export function Library() {
   const [query, setQuery] = useState('');
   const [entries, setEntries] = useState<EntrySummary[] | null>(null);
+  // When the list was loaded, to tell what's due.
+  const [loadedAt, setLoadedAt] = useState(0);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<Entry | null>(null);
@@ -45,6 +47,7 @@ export function Library() {
     try {
       const r = await api.entries({ q: q.trim() || undefined });
       setEntries(r.entries);
+      setLoadedAt(Date.now());
       setError(null);
     } catch {
       setError('The library needs a connection.');
@@ -84,11 +87,23 @@ export function Library() {
     }
   }
 
+  const dueNow = collections
+    .filter((c) => !c.name.includes('/'))
+    .reduce((n, c) => n + c.due_now, 0);
   const listed = new Set(collections.map((c) => c.name));
 
   return (
     <div className={`library ${open ? 'has-open' : ''}`}>
       <div className="library-list">
+        <header className="page-head">
+          {entries && (
+            <p className="eyebrow">
+              {entries.length} {entries.length === 1 ? 'entry' : 'entries'}
+              {dueNow > 0 && ` · ${dueNow} due`}
+            </p>
+          )}
+          <h1 className="page-title">Library</h1>
+        </header>
         {collections.length > 0 && (
           <section className="collections">
             <h2>Collections</h2>
@@ -140,7 +155,7 @@ export function Library() {
               <div className="entry-title">{e.title}</div>
               <div className="muted small">
                 {e.collection && `${e.collection} · `}
-                {e.kind} · {e.due ? `due ${new Date(e.due).toLocaleDateString()}` : 'new'}
+                {e.kind} · <DueLabel due={e.due} now={loadedAt} />
               </div>
             </li>
           ))}
@@ -170,5 +185,26 @@ export function Library() {
         )}
       </div>
     </div>
+  );
+}
+
+/** "due now" and "due today" stand out; later dates are short ("due Dec 19"). */
+function DueLabel({ due, now }: { due: string | null; now: number }) {
+  if (!due) return <>new</>;
+  const d = new Date(due);
+  const endOfToday = new Date(now);
+  endOfToday.setHours(23, 59, 59, 999);
+  if (d.getTime() <= now) return <span className="due-now">due now</span>;
+  if (d <= endOfToday) return <span className="due-now">due today</span>;
+  const sameYear = d.getFullYear() === endOfToday.getFullYear();
+  return (
+    <>
+      due{' '}
+      {d.toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        year: sameYear ? undefined : 'numeric',
+      })}
+    </>
   );
 }

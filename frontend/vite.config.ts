@@ -16,8 +16,8 @@ export default defineConfig({
         name: 'Memo',
         short_name: 'Memo',
         description: 'Spaced repetition for your Markdown notes',
-        theme_color: '#1f2933',
-        background_color: '#f7f5f0',
+        theme_color: '#24211c',
+        background_color: '#f4f0e6',
         display: 'standalone',
         start_url: '/',
         icons: [
@@ -27,6 +27,13 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // Fonts are bundled so the app looks the same offline. Only the Latin
+        // subsets: the others are large and Memo's text doesn't need them.
+        globPatterns: [
+          '**/*.{js,css,html,svg,png,ico}',
+          '**/*-latin-*.woff2',
+          '**/charis-ipa-*.woff2',
+        ],
         // The API is never cached by the service worker: review data lives
         // in IndexedDB (see src/db.ts) and is synced explicitly.
         navigateFallbackDenylist: [/^\/api\//],

@@ -328,10 +328,25 @@ export function Review({ syncing }: { syncing: boolean }) {
             </>
           )}
         </span>
-        <span className={`badge ${state ? '' : 'badge-new'}`}>{state ? entry.kind : 'new'}</span>
+      </div>
+      <div
+        className="progress"
+        role="progressbar"
+        aria-label="Session progress"
+        aria-valuemin={0}
+        aria-valuemax={doneToday + visible.length}
+        aria-valuenow={doneToday}
+      >
+        <span style={{ width: `${(100 * doneToday) / (doneToday + visible.length)}%` }} />
       </div>
 
       <article className="card" onClick={() => !revealed && setRevealed(true)}>
+        <header className="card-head">
+          <span>{entry.collection ?? 'Unfiled'}</span>
+          <span className={state ? 'card-kind' : 'card-kind card-kind-new'}>
+            {state ? entry.kind : 'new'}
+          </span>
+        </header>
         <Markdown>{front}</Markdown>
         {revealed && back && (
           <>
