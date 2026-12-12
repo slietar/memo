@@ -1,13 +1,7 @@
-import { useEffect, useState } from 'react';
-import { api, type Me, type Repo } from '../api';
+import { useEffect, useMemo, useState } from 'react';
+import { api, ApiError, GITHUB_SIGN_IN_URL, type GitHubRepos, type Me, type Repo } from '../api';
 import { syncNow, type SyncStatus } from '../sync';
 import { Notifications } from './Notifications';
-
-/** `git@host:path` or `ssh://...` */
-function isSshUrl(url: string) {
-  const u = url.trim();
-  return u.startsWith('ssh://') || /^[\w.-]+@[\w.-]+:/.test(u);
-}
 
 export function Settings({
   me,
@@ -22,43 +16,62 @@ export function Settings({
   onLogout: () => void;
 }) {
   const [repo, setRepo] = useState<Repo | null>(null);
-  const [url, setUrl] = useState('');
+  const [choices, setChoices] = useState<GitHubRepos | null>(null);
+  const [filter, setFilter] = useState('');
+  const [picked, setPicked] = useState('');
   const [branch, setBranch] = useState('');
-  const [token, setToken] = useState('');
-  const [sshKey, setSshKey] = useState('');
-  const [pasting, setPasting] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const isSsh = isSshUrl(url);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  /** The GitHub token is gone or revoked: only signing in again helps. */
+  const [reauth, setReauth] = useState(false);
+  /** Why the list of GitHub repos couldn't be loaded. */
+  const [listError, setListError] = useState<string | null>(null);
   const [retention, setRetention] = useState(me.desired_retention);
+
+  function showError(err: unknown) {
+    if (err instanceof ApiError && err.code === 'github_reauth') setReauth(true);
+    setMessage((err as Error).message);
+  }
 
   useEffect(() => {
     api
       .repo()
       .then((r) => {
         setRepo(r);
-        setUrl(r?.url ?? '');
+        setPicked(r?.full_name ?? '');
         setBranch(r?.branch ?? '');
       })
       .catch(() => setMessage('Settings need a connection.'));
+    api
+      .githubRepos()
+      .then(setChoices)
+      .catch((err) => {
+        if (err instanceof ApiError && err.code === 'github_reauth') setReauth(true);
+        setListError(
+          navigator.onLine
+            ? `Couldn't load your repositories: ${(err as Error).message}`
+            : 'Your repositories need a connection.',
+        );
+      });
   }, []);
+
+  const shown = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    const all = choices?.repos ?? [];
+    return q ? all.filter((r) => r.full_name.toLowerCase().includes(q)) : all;
+  }, [choices, filter]);
+  const pickedRepo = choices?.repos.find((r) => r.full_name === picked);
+  /** The saved repo, when GitHub no longer lists it (access removed). */
+  const savedMissing =
+    choices && repo && !choices.repos.some((r) => r.full_name === repo.full_name);
 
   async function saveAndSync(e: React.FormEvent) {
     e.preventDefault();
+    if (!picked) return;
     setBusy(true);
     setMessage(null);
     try {
-      await api.putRepo({
-        url,
-        branch: branch || null,
-        // Only send secrets the user typed; blank keeps what's saved.
-        ...(token && !isSsh ? { access_token: token } : {}),
-        ...(sshKey && isSsh ? { ssh_private_key: sshKey } : {}),
-      });
-      setToken('');
-      setSshKey('');
-      setPasting(false);
+      await api.putRepo({ full_name: picked, branch: branch.trim() || null });
       const report = await api.syncRepo();
       setMessage(
         `Imported ${report.imported} entries from ${report.commit.slice(0, 7)}` +
@@ -66,44 +79,11 @@ export function Settings({
       );
       await syncNow();
     } catch (err) {
-      setMessage((err as Error).message);
+      showError(err);
     } finally {
       setRepo(await api.repo().catch(() => null));
       setBusy(false);
     }
-  }
-
-  async function removeToken() {
-    if (!repo) return;
-    setRepo(await api.putRepo({ url: repo.url, branch: repo.branch, access_token: null }));
-  }
-
-  async function generateKey() {
-    setBusy(true);
-    setMessage(null);
-    try {
-      // The key belongs to the repo row, so save the URL first.
-      await api.putRepo({ url, branch: branch || null });
-      setRepo(await api.generateSshKey());
-      setPasting(false);
-      setMessage('Key generated. Add it to the repo on GitHub, then press Save and fetch.');
-    } catch (err) {
-      setMessage((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function removeKey() {
-    if (!repo) return;
-    setRepo(await api.putRepo({ url: repo.url, branch: repo.branch, ssh_private_key: null }));
-  }
-
-  async function copyPublicKey() {
-    if (!repo?.ssh_public_key) return;
-    await navigator.clipboard.writeText(repo.ssh_public_key);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
   }
 
   async function saveScheduling() {
@@ -118,110 +98,92 @@ export function Settings({
       <section>
         <h2>Content repository</h2>
         <p className="muted small">
-          Memo reads Markdown entries from this Git repo and never writes to it. For a private repo,
-          use an SSH URL with a read-only deploy key, or an HTTPS URL with a read-only access token.
+          Memo reads Markdown entries from one of your GitHub repos and never writes to it.
         </p>
         <form onSubmit={saveAndSync}>
+          {choices === null && !listError && <p className="muted small">Loading your repos…</p>}
+          {listError && <p className="error small">{listError}</p>}
+          {savedMissing && (
+            <p className="error small">
+              Memo can no longer see <strong>{repo.full_name}</strong> on GitHub. Give it access
+              again, or pick another repository.
+            </p>
+          )}
+          {choices && (
+            <>
+              {choices.repos.length > 8 && (
+                <input
+                  type="search"
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                  placeholder="Find a repository"
+                  aria-label="Find a repository"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                />
+              )}
+              {choices.repos.length === 0 ? (
+                <p className="muted small">Memo can't see any of your repositories yet.</p>
+              ) : (
+                <ul className="repo-list" role="listbox" aria-label="Repository">
+                  {shown.map((r) => (
+                    <li key={r.full_name}>
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={r.full_name === picked}
+                        className={r.full_name === picked ? 'selected' : ''}
+                        onClick={() => setPicked(r.full_name)}
+                      >
+                        <span className="repo-name">{r.full_name}</span>
+                        {r.private && <span className="badge">Private</span>}
+                        {r.description && (
+                          <span className="muted small repo-description">{r.description}</span>
+                        )}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {choices.install_url && (
+                <p className="muted small">
+                  Missing a repo?{' '}
+                  <a href={choices.install_url} target="_blank" rel="noreferrer">
+                    Choose which repos Memo can read on GitHub
+                  </a>
+                  , then come back to this page.
+                </p>
+              )}
+            </>
+          )}
           <label>
-            Repository URL
+            Branch <span className="muted">(blank for the default branch)</span>
             <input
-              required
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="git@github.com:you/notes.git"
+              value={branch}
+              onChange={(e) => setBranch(e.target.value)}
+              placeholder={pickedRepo?.default_branch ?? 'main'}
               autoCapitalize="off"
               autoCorrect="off"
             />
           </label>
-          <label>
-            Branch <span className="muted">(blank for the default branch)</span>
-            <input value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" />
-          </label>
-          {isSsh ? (
-            <div className="field">
-              <div className="field-label">Deploy key</div>
-              {repo?.ssh_public_key && !pasting ? (
-                <>
-                  <p className="muted small">
-                    Add this public key to the repo on GitHub under Settings → Deploy keys, with
-                    write access left off.
-                  </p>
-                  <pre className="pubkey">{repo.ssh_public_key}</pre>
-                  <div className="row">
-                    <button type="button" onClick={() => void copyPublicKey()}>
-                      {copied ? 'Copied' : 'Copy public key'}
-                    </button>
-                    <button type="button" onClick={() => setPasting(true)}>
-                      Use another key
-                    </button>
-                    <button type="button" className="link" onClick={() => void removeKey()}>
-                      Remove
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <p className="muted small">
-                    Generate a key here and add its public half to GitHub, or paste an existing
-                    private key without a passphrase (the contents of e.g.{' '}
-                    <code>~/.ssh/memo_deploy</code>).
-                  </p>
-                  <textarea
-                    className="mono"
-                    rows={5}
-                    value={sshKey}
-                    onChange={(e) => setSshKey(e.target.value)}
-                    placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                  <div className="row">
-                    <button
-                      type="button"
-                      disabled={busy || !url || !status.online}
-                      onClick={() => void generateKey()}
-                    >
-                      Generate a new key
-                    </button>
-                    {pasting && (
-                      <button type="button" className="link" onClick={() => setPasting(false)}>
-                        Cancel
-                      </button>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-          ) : (
-            <label>
-              Access token{' '}
-              {repo?.has_token && (
-                <span className="muted">
-                  (saved —{' '}
-                  <button type="button" className="link" onClick={() => void removeToken()}>
-                    remove
-                  </button>
-                  )
-                </span>
-              )}
-              <input
-                type="password"
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                placeholder={repo?.has_token ? 'Leave blank to keep' : 'Only for private repos'}
-                autoComplete="off"
-              />
-            </label>
-          )}
-          <button className="primary" disabled={busy || !status.online}>
+          <button className="primary" disabled={busy || !picked || !status.online}>
             {busy ? 'Fetching…' : 'Save and fetch'}
           </button>
         </form>
+        {reauth && (
+          // No sign-out first: that would drop reviews not yet uploaded.
+          <button type="button" onClick={() => location.assign(GITHUB_SIGN_IN_URL)}>
+            Sign in with GitHub again
+          </button>
+        )}
         {message && <p className="message">{message}</p>}
         {repo && (
           <div className="muted small">
             {repo.last_synced_at && (
-              <p>Content last fetched from Git {new Date(repo.last_synced_at).toLocaleString()}</p>
+              <p>
+                Content last fetched from <strong>{repo.full_name}</strong>{' '}
+                {new Date(repo.last_synced_at).toLocaleString()}
+              </p>
             )}
             {repo.last_error && <p className="error">Last error: {repo.last_error}</p>}
             {repo.warnings.length > 0 && (

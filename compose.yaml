@@ -28,6 +28,8 @@ services:
       # https://<MEMO_DOMAIN>/api/auth/github/callback.
       MEMO_GITHUB_CLIENT_ID: ${MEMO_GITHUB_CLIENT_ID:-}
       MEMO_GITHUB_CLIENT_SECRET: ${MEMO_GITHUB_CLIENT_SECRET:-}
+      # GitHub App only: its URL name, github.com/apps/<slug>.
+      MEMO_GITHUB_APP_SLUG: ${MEMO_GITHUB_APP_SLUG:-}
 
   caddy:
     image: caddy:2

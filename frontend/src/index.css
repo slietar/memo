@@ -110,32 +110,58 @@ textarea {
   resize: vertical;
 }
 
-.mono,
-.pubkey {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.8rem;
-}
-
-.pubkey {
-  background: var(--bg);
+.repo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 18rem;
+  overflow-y: auto;
+  background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 0.6rem 0.75rem;
-  white-space: pre-wrap;
-  word-break: break-all;
-  margin: 0.25rem 0 0.5rem;
+  border-radius: var(--radius);
 }
 
-.field {
-  margin-bottom: 0.9rem;
+.repo-list li + li {
+  border-top: 1px solid var(--border);
 }
 
-.field-label {
-  font-size: 0.95rem;
+.repo-list button {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  text-align: left;
+  border: none;
+  border-radius: 0;
+  background: none;
 }
 
-.field .muted.small {
-  margin: 0.25rem 0 0.5rem;
+.repo-list button.selected {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.repo-list button.selected .muted {
+  color: inherit;
+  opacity: 0.8;
+}
+
+.repo-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.repo-description {
+  flex-basis: 100%;
+}
+
+.badge {
+  font-size: 0.7rem;
+  padding: 0.05rem 0.4rem;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  opacity: 0.7;
 }
 
 .row {

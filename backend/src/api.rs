@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use crate::auth::{self, AuthUser};
 use crate::collections::{self, enabled_sql, within_sql};
 use crate::error::{AppError, AppResult};
+use crate::github::{self, GitHubRepo};
 use crate::scheduler::{CardState, Previews, Rating};
-use crate::sshkey;
 use crate::state::AppState;
 use crate::sync::{self, SyncReport};
 
@@ -22,7 +22,7 @@ pub fn router() -> Router<AppState> {
         .route("/me", get(me).patch(update_me))
         .route("/repo", get(get_repo).put(put_repo))
         .route("/repo/sync", post(sync_repo))
-        .route("/repo/ssh-key", post(generate_ssh_key))
+        .route("/github/repos", get(github_repos))
         .route("/collections", get(list_collections))
         .route("/collections/{name}", axum::routing::put(set_collection))
         .route("/entries", get(list_entries))
@@ -130,10 +130,8 @@ async fn update_me(
 
 #[derive(sqlx::FromRow)]
 struct RepoRow {
-    url: String,
+    full_name: String,
     branch: Option<String>,
-    access_token: Option<String>,
-    ssh_public_key: Option<String>,
     last_commit: Option<String>,
     last_synced_at: Option<DateTime<Utc>>,
     last_error: Option<String>,
@@ -141,17 +139,18 @@ struct RepoRow {
 }
 
 async fn get_repo(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
-    let row: Option<RepoRow> = sqlx::query_as("SELECT * FROM repos WHERE user_id = ?")
-        .bind(user.id)
-        .fetch_optional(&state.db)
-        .await?;
+    let row: Option<RepoRow> = sqlx::query_as(
+        r#"SELECT full_name, branch, last_commit, last_synced_at, last_error, last_warnings
+           FROM repos WHERE user_id = ?"#,
+    )
+    .bind(user.id)
+    .fetch_optional(&state.db)
+    .await?;
     Ok(Json(match row {
         None => Value::Null,
         Some(r) => json!({
-            "url": r.url,
+            "full_name": r.full_name,
             "branch": r.branch,
-            "has_token": r.access_token.is_some(),
-            "ssh_public_key": r.ssh_public_key,
             "last_commit": r.last_commit,
             "last_synced_at": r.last_synced_at,
             "last_error": r.last_error,
@@ -162,21 +161,10 @@ async fn get_repo(State(state): State<AppState>, user: AuthUser) -> AppResult<Js
 
 #[derive(Deserialize)]
 struct PutRepo {
-    url: String,
+    /// `owner/name` on GitHub.
+    full_name: String,
+    /// None for the repo's default branch.
     branch: Option<String>,
-    /// Omit to keep the current token, `null` to remove it.
-    #[serde(default, deserialize_with = "double_option")]
-    access_token: Option<Option<String>>,
-    /// Unencrypted OpenSSH private key for SSH URLs. Omit to keep the
-    /// current key, `null` to remove it.
-    #[serde(default, deserialize_with = "double_option")]
-    ssh_private_key: Option<Option<String>>,
-}
-
-fn double_option<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(d).map(Some)
 }
 
 async fn put_repo(
@@ -184,81 +172,54 @@ async fn put_repo(
     user: AuthUser,
     Json(body): Json<PutRepo>,
 ) -> AppResult<Json<Value>> {
-    let url = body.url.trim();
-    if url.is_empty() {
-        return Err(AppError::BadRequest("url is required".into()));
+    let full_name = body.full_name.trim();
+    if !github::valid_full_name(full_name) {
+        return Err(AppError::BadRequest(format!(
+            "`{full_name}` is not a GitHub repository (owner/name)"
+        )));
     }
-    if url.contains('@') && url.starts_with("http") {
-        return Err(AppError::BadRequest(
-            "put the token in access_token, not in the URL".into(),
-        ));
-    }
+    let repo = github::find_repo(&state, user.id, full_name)
+        .await?
+        .ok_or_else(|| {
+            AppError::BadRequest(format!("{full_name} not found, or Memo can't read it"))
+        })?;
     let branch = body
         .branch
         .map(|b| b.trim().to_string())
         .filter(|b| !b.is_empty());
-    let token_given = body.access_token.is_some();
-    let token = body
-        .access_token
-        .flatten()
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty());
-
-    let key_given = body.ssh_private_key.is_some();
-    let key = match body
-        .ssh_private_key
-        .flatten()
-        .filter(|k| !k.trim().is_empty())
-    {
-        Some(pasted) => Some(sshkey::parse(&pasted).map_err(AppError::BadRequest)?),
-        None => None,
-    };
 
     sqlx::query(
-        r#"INSERT INTO repos (user_id, url, branch, access_token, ssh_private_key, ssh_public_key)
-           VALUES (?, ?, ?, ?, ?, ?)
+        r#"INSERT INTO repos (user_id, full_name, branch) VALUES (?, ?, ?)
            ON CONFLICT (user_id) DO UPDATE SET
-             url = excluded.url, branch = excluded.branch,
-             access_token = CASE WHEN ? THEN excluded.access_token ELSE repos.access_token END,
-             ssh_private_key = CASE WHEN ? THEN excluded.ssh_private_key ELSE repos.ssh_private_key END,
-             ssh_public_key = CASE WHEN ? THEN excluded.ssh_public_key ELSE repos.ssh_public_key END"#,
+             full_name = excluded.full_name, branch = excluded.branch"#,
     )
     .bind(user.id)
-    .bind(url)
+    // GitHub's spelling, not what was typed.
+    .bind(&repo.full_name)
     .bind(branch)
-    .bind(token)
-    .bind(key.as_ref().map(|k| &k.private))
-    .bind(key.as_ref().map(|k| &k.public))
-    .bind(token_given)
-    .bind(key_given)
-    .bind(key_given)
     .execute(&state.db)
     .await?;
     get_repo(State(state), user).await
 }
 
-/// Generate a new deploy key for the user's repo and return the public half
-/// to add on GitHub (Settings → Deploy keys, read-only).
-async fn generate_ssh_key(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
-    let pair = sshkey::generate(&format!("memo-{}", user.username))?;
-    let updated =
-        sqlx::query("UPDATE repos SET ssh_private_key = ?, ssh_public_key = ? WHERE user_id = ?")
-            .bind(&pair.private)
-            .bind(&pair.public)
-            .bind(user.id)
-            .execute(&state.db)
-            .await?;
-    if updated.rows_affected() == 0 {
-        return Err(AppError::BadRequest("save a repository URL first".into()));
-    }
-    get_repo(State(state), user).await
+/// The user's GitHub repos to pick from.
+async fn github_repos(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
+    let repos: Vec<GitHubRepo> = github::list_repos(&state, user.id).await?;
+    Ok(Json(json!({
+        "repos": repos,
+        // GitHub App: where to give it access to more repos.
+        "install_url": github::install_url(&state),
+    })))
 }
 
 async fn sync_repo(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<SyncReport>> {
     sync::sync_user(&state, user.id)
         .await
         .map(Json)
-        .map_err(|e| AppError::BadRequest(format!("sync failed: {e:#}")))
+        .map_err(|e| match e.downcast::<AppError>() {
+            Ok(e) => e,
+            Err(e) => AppError::BadRequest(format!("sync failed: {e:#}")),
+        })
 }
 
 // ---------------------------------------------------------------- entries

@@ -85,16 +85,31 @@ export interface PushReport {
   failed: string[];
 }
 
+/** The content repo, on GitHub. */
 export interface Repo {
-  url: string;
+  /** `owner/name` */
+  full_name: string;
+  /** Null for the repo's default branch. */
   branch: string | null;
-  has_token: boolean;
-  /** Public half of the deploy key, to add on GitHub. */
-  ssh_public_key: string | null;
   last_commit: string | null;
   last_synced_at: string | null;
   last_error: string | null;
   warnings: { path: string; reason: string }[];
+}
+
+/** A repo the user can pick, from their GitHub account. */
+export interface GitHubRepo {
+  full_name: string;
+  private: boolean;
+  default_branch: string;
+  description: string | null;
+  pushed_at: string | null;
+}
+
+export interface GitHubRepos {
+  repos: GitHubRepo[];
+  /** GitHub App only: where to choose which repos Memo can read. */
+  install_url: string | null;
 }
 
 export interface SyncReport {
@@ -174,9 +189,12 @@ export const GITHUB_SIGN_IN_URL = '/api/auth/github';
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** `github_reauth`: the GitHub token is gone; signing in again fixes it. */
+  code: string | null;
+  constructor(status: number, message: string, code: string | null = null) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -199,12 +217,15 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
   if (!res.ok) {
     let message = res.statusText;
+    let code: string | null = null;
     try {
-      message = (await res.json()).error ?? message;
+      const body = await res.json();
+      message = body.error ?? message;
+      code = body.code ?? null;
     } catch {
       /* not JSON */
     }
-    throw new ApiError(res.status, message);
+    throw new ApiError(res.status, message, code);
   }
   return res.json() as Promise<T>;
 }
@@ -222,13 +243,9 @@ export const api = {
   pushStatus: (endpoint: string | null) =>
     request<{ devices: number; this_device: boolean }>('POST', '/push/status', { endpoint }),
   repo: () => request<Repo | null>('GET', '/repo'),
-  putRepo: (body: {
-    url: string;
-    branch?: string | null;
-    access_token?: string | null;
-    ssh_private_key?: string | null;
-  }) => request<Repo>('PUT', '/repo', body),
-  generateSshKey: () => request<Repo>('POST', '/repo/ssh-key'),
+  putRepo: (body: { full_name: string; branch: string | null }) =>
+    request<Repo>('PUT', '/repo', body),
+  githubRepos: () => request<GitHubRepos>('GET', '/github/repos'),
   syncRepo: () => request<SyncReport>('POST', '/repo/sync'),
   collections: () => request<{ collections: Collection[] }>('GET', '/collections'),
   setCollection: (name: string, enabled: boolean) =>

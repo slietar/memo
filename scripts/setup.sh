@@ -15,6 +15,7 @@
 #   MEMO_GITHUB_CLIENT_ID, MEMO_GITHUB_CLIENT_SECRET
 #                    GitHub OAuth app used to sign in (required the first
 #                    time; sent over stdin, never on a command line)
+#   MEMO_GITHUB_APP_SLUG  GitHub App only: its URL name (github.com/apps/<slug>)
 #   MEMO_REPO        git URL to clone (default: this checkout's origin)
 set -eu
 
@@ -75,11 +76,14 @@ set -e
 [ "$status" -eq 0 ] || exit "$status"
 
 if [ -n "${MEMO_GITHUB_CLIENT_ID:-}" ] && [ -n "${MEMO_GITHUB_CLIENT_SECRET:-}" ]; then
-  printf '%s\n%s\n' "$MEMO_GITHUB_CLIENT_ID" "$MEMO_GITHUB_CLIENT_SECRET" |
-    ssh "$host" "cd $(q "$dir") && umask 077 && read -r id && read -r secret &&
-      { grep -v '^MEMO_GITHUB_CLIENT_' .env || true
-        printf 'MEMO_GITHUB_CLIENT_ID=%s\nMEMO_GITHUB_CLIENT_SECRET=%s\n' \"\$id\" \"\$secret\"; } > .env.tmp &&
-      chmod 600 .env.tmp && mv .env.tmp .env"
+  # An empty slug keeps the one already in .env (it isn't secret, and an
+  # OAuth app has none).
+  printf '%s\n%s\n%s\n' "$MEMO_GITHUB_CLIENT_ID" "$MEMO_GITHUB_CLIENT_SECRET" "${MEMO_GITHUB_APP_SLUG:-}" |
+    ssh "$host" "cd $(q "$dir") && umask 077 && read -r id && read -r secret && { read -r slug || true; } &&
+      if [ -z \"\$slug\" ]; then slug=\$(sed -n 's/^MEMO_GITHUB_APP_SLUG=//p' .env); fi &&
+      { grep -v '^MEMO_GITHUB_' .env || true
+        printf 'MEMO_GITHUB_CLIENT_ID=%s\nMEMO_GITHUB_CLIENT_SECRET=%s\nMEMO_GITHUB_APP_SLUG=%s\n' \"\$id\" \"\$secret\" \"\$slug\"; } > .env.tmp &&
+      mv .env.tmp .env"
 fi
 ssh "$host" "cd $(q "$dir") && echo '--> Using:' && sed 's/^\(MEMO_GITHUB_CLIENT_SECRET=\).*/\1(hidden)/' .env"
 ssh "$host" "grep -q '^MEMO_GITHUB_CLIENT_SECRET=.' $(q "$dir")/.env" || {

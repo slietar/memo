@@ -81,20 +81,10 @@ See [`examples`](examples) for a working sample.
 - **Read-only.** Memo fetches; it never commits or pushes. Each user's repo is
   mirrored as a bare repo under `data/repos/<user>.git` and files are read
   straight from the object database (no working tree).
-- **Private repos** can use either:
-  - **An SSH deploy key** (recommended for GitHub). Use an SSH URL such as
-    `git@github.com:you/notes.git`. In Settings, either press *Generate a new
-    key* and add the public key shown to the repo under *Settings → Deploy
-    keys* (leave write access off), or paste an existing unencrypted OpenSSH
-    private key. Fetching shells out to the `ssh` client, which must be
-    installed on the server. Memo keeps its own `data/ssh/known_hosts` and
-    trusts a host's key the first time it connects.
-  - **An HTTPS access token**, sent as the password for user
-    `x-access-token`. On GitHub, use a fine-grained token with *Contents:
-    read-only* on that one repo.
-
-  Keys and tokens are stored unencrypted in SQLite (and the key is also
-  written to `data/ssh/<user>.key`, mode 600), so protect the data directory.
+- **The repo is on GitHub**, picked in Settings from the repos your GitHub
+  account can read, and fetched over HTTPS with the token from your GitHub
+  sign-in (see [Sign-in](#sign-in)). The token is stored unencrypted in
+  SQLite, so protect the data directory.
 
 ## Development
 
@@ -120,8 +110,8 @@ counts as a secure origin, so push works on it.
 
 Sign in with GitHub (see [Sign-in](#sign-in) for the OAuth app; for
 development, register a second one whose callback URL is
-`http://localhost:5173/api/auth/github/callback`), open **Settings**, enter your repo URL (and a token if it's private),
-and press **Save and fetch**.
+`http://localhost:5173/api/auth/github/callback`), open **Settings**, pick
+your repo and press **Save and fetch**.
 
 Tests: `cargo test` in `backend/`. Frontend formatting is Prettier (semicolons on): `npm run format`, or `npm run format:check` in CI.
 
@@ -148,6 +138,7 @@ Configuration (flags or env vars):
 | `MEMO_SYNC_INTERVAL_MINUTES` | `30` | Background re-sync of every repo, `0` to disable |
 | `MEMO_GITHUB_CLIENT_ID` | none | GitHub OAuth app used to sign in (see [Sign-in](#sign-in)) |
 | `MEMO_GITHUB_CLIENT_SECRET` | none | Its client secret |
+| `MEMO_GITHUB_APP_SLUG` | none | GitHub App only: its URL name, for the "choose repos" link |
 | `MEMO_VAPID_SUBJECT` | `https://github.com/slietar/memo` | Contact URL (`mailto:` or `https:`) sent to push services; Apple rejects `localhost` |
 
 User management is from the CLI: `memo-server user add <github-login>`,
@@ -158,26 +149,49 @@ and `memo-server sync <user>` to sync one repo by hand.
 
 Memo has no passwords: you sign in with GitHub. Only GitHub accounts added
 with `memo-server user add <github-login>` get in; anyone else is turned
-away after GitHub's page.
+away after GitHub's page. The same sign-in gives Memo the token it uses to
+list and fetch your repos.
 
-1. Register an OAuth app at **GitHub → Settings → Developer settings → OAuth
-   Apps → New OAuth App**, with *Homepage URL* `https://memo.example.com` and
-   *Authorization callback URL*
-   `https://memo.example.com/api/auth/github/callback`.
-2. Generate a client secret, and set `MEMO_GITHUB_CLIENT_ID` and
-   `MEMO_GITHUB_CLIENT_SECRET`.
+Use a **GitHub App** (recommended) or an **OAuth app**. GitHub doesn't
+review either; it's private to your account.
 
-Memo asks for no scopes and only reads the account's id and login, then
-discards the GitHub token. The first sign-in records the account's numeric
-id, so renaming the GitHub account later doesn't lock you out.
+| | GitHub App | OAuth app |
+|---|---|---|
+| Repo access | Read-only, only the repos you pick when installing it | Read and write on every repo you can reach (the `repo` scope; GitHub has nothing narrower) |
+| Token | Expires after 8 hours, refreshed by Memo | Never expires |
+
+**GitHub App:** **GitHub → Settings → Developer settings → GitHub Apps → New
+GitHub App**:
+
+1. *Homepage URL* `https://memo.example.com`, *Callback URL*
+   `https://memo.example.com/api/auth/github/callback`. Leave *Expire user
+   authorization tokens* on, and *Webhook → Active* off.
+2. *Repository permissions → Contents: Read-only* (Metadata: Read-only comes
+   with it). No other permissions.
+3. *Where can this GitHub App be installed?* **Only on this account.**
+4. Create it, generate a client secret, then **Install App** on your
+   account and choose the repos Memo may read (you can change them later;
+   Settings links there).
+5. Set `MEMO_GITHUB_CLIENT_ID` (the *Client ID*, `Iv…`),
+   `MEMO_GITHUB_CLIENT_SECRET`, and `MEMO_GITHUB_APP_SLUG` (the app's URL
+   name, from `github.com/apps/<slug>`).
+
+**OAuth app:** **GitHub → Settings → Developer settings → OAuth Apps → New
+OAuth App**, with the same homepage and callback URLs. Generate a client
+secret and set `MEMO_GITHUB_CLIENT_ID` and `MEMO_GITHUB_CLIENT_SECRET`.
+
+The first sign-in records the account's numeric id, so renaming the GitHub
+account later doesn't lock you out.
 
 Users created when Memo had passwords keep their data: link each to a
 GitHub account with `memo-server user github <username> <github-login>`.
+Everyone signs in again once after this version (to give Memo a token that
+can read repos). Repos set up with a github.com URL carry over; others have
+to be picked again in Settings.
 
 ## Docker
 
-The `Dockerfile` builds one image with the server, the built PWA and an
-`ssh` client, for `linux/amd64` and `linux/arm64` (Rust is cross-compiled,
+The `Dockerfile` builds one image with the server and the built PWA, for `linux/amd64` and `linux/arm64` (Rust is cross-compiled,
 so building the arm64 image on an x86 machine doesn't need emulation):
 
 ```sh
@@ -205,7 +219,7 @@ set SSL/TLS to *Full (strict)*. The Caddyfile also marks `sw.js` and
 `index.html` as `no-cache`, so a CDN never serves a stale app version.
 
 Memo runs as an unprivileged user. Everything that needs to persist (SQLite
-DB, repo mirrors, deploy keys, known_hosts) is in the `memo-data` volume.
+DB, repo mirrors) is in the `memo-data` volume.
 To update, pull or copy the new code and run `docker compose up -d --build`.
 
 Compiling needs well over 1 GB of RAM. On a small server, build the image on
@@ -248,8 +262,8 @@ All routes are under `/api` and, except sign-in, need `Authorization: Bearer <to
 | GET | `/auth/github/callback` | GitHub's redirect; ends at `/#token=...`, or `/#auth_error=...` |
 | POST | `/auth/logout` | |
 | GET / PATCH | `/me` | profile, `desired_retention`, notification settings (`notify_enabled`, `notify_threshold`, `quiet_start`, `quiet_end` in minutes, `timezone`) |
-| GET / PUT | `/repo` | `{url, branch?, access_token?, ssh_private_key?}`; omit a secret to keep it, `null` removes it |
-| POST | `/repo/ssh-key` | generate a new Ed25519 deploy key; returns the repo with `ssh_public_key` |
+| GET / PUT | `/repo` | `{full_name, branch?}`: the GitHub repo (`owner/name`) to read |
+| GET | `/github/repos` | `{repos, install_url}`: repos the user's GitHub token can read |
 | POST | `/repo/sync` | fetch and re-import now |
 | GET | `/collections` | every folder (and the folders above it) with counts, subfolders included, and `enabled` |
 | PUT | `/collections/{name}` | `{enabled}`; `name` is the folder path with `/` encoded as `%2F`; clears the settings of folders inside it |
@@ -269,4 +283,4 @@ All routes are under `/api` and, except sign-in, need `Authorization: Bearer <to
 - Images and other assets referenced from entries (serve blobs from the mirror).
 - Webhook endpoint so a push triggers a sync immediately.
 - Fit per-user FSRS parameters from `review_log`.
-- Encrypting tokens and keys at rest.
+- Encrypting GitHub tokens at rest.
