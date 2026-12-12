@@ -136,6 +136,14 @@ async fn main() -> anyhow::Result<()> {
     }
     let state = AppState::new(db, cli.data_dir.clone(), push, github);
 
+    // Deploy keys from before GitHub sign-in: nothing reads them any more.
+    let old_keys = cli.data_dir.join("ssh");
+    if matches!(cli.command, Command::Serve { .. }) && old_keys.exists() {
+        std::fs::remove_dir_all(&old_keys)
+            .with_context(|| format!("removing old deploy keys in {}", old_keys.display()))?;
+        tracing::info!("removed old deploy keys from {}", old_keys.display());
+    }
+
     match cli.command {
         Command::Serve {
             listen,

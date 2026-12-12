@@ -164,6 +164,12 @@ struct TokenResponse {
     error: Option<String>,
 }
 
+/// GitHub's token endpoint answered with an OAuth error (e.g.
+/// `bad_refresh_token`), as opposed to being unreachable.
+#[derive(Debug, thiserror::Error)]
+#[error("GitHub refused the token request: {0}")]
+struct TokenRefused(String);
+
 /// A GitHub token and, if it expires, how to renew it.
 struct Tokens {
     access: String,
@@ -174,12 +180,9 @@ struct Tokens {
 impl TryFrom<TokenResponse> for Tokens {
     type Error = anyhow::Error;
     fn try_from(t: TokenResponse) -> anyhow::Result<Self> {
-        let access = t.access_token.ok_or_else(|| {
-            anyhow::anyhow!(
-                "no access token: {}",
-                t.error.as_deref().unwrap_or("unknown error")
-            )
-        })?;
+        let access = t
+            .access_token
+            .ok_or_else(|| TokenRefused(t.error.unwrap_or_else(|| "no access token".into())))?;
         Ok(Self {
             access,
             refresh: t.refresh_token,
@@ -320,7 +323,7 @@ async fn save_tokens(db: &SqlitePool, user_id: i64, tokens: &Tokens) -> anyhow::
 // ---------------------------------------------------------------- repos
 
 /// Shown when Memo has no usable GitHub token for the user.
-const REAUTH: &str = "Memo needs to read your GitHub repos again: sign out and sign in with GitHub";
+const REAUTH: &str = "Memo can't reach your GitHub repos any more: sign in with GitHub again";
 
 /// The user's GitHub token, refreshed first if it expires within 5 minutes.
 pub async fn user_token(state: &AppState, user_id: i64) -> Result<String, AppError> {
@@ -355,9 +358,14 @@ pub async fn user_token(state: &AppState, user_id: i64) -> Result<String, AppErr
     )
     .await
     .map_err(|e| {
-        // Revoked, or unused for 6 months: only a new sign-in helps.
         tracing::warn!(user_id, "refreshing GitHub token: {e:#}");
-        AppError::GitHubAuth(REAUTH.into())
+        if e.is::<TokenRefused>() {
+            // Revoked, or unused for 6 months: only a new sign-in helps.
+            AppError::GitHubAuth(REAUTH.into())
+        } else {
+            // GitHub unreachable or failing: try again later.
+            AppError::Internal(e.context("refreshing the GitHub token"))
+        }
     })?;
     save_tokens(&state.db, user_id, &tokens).await?;
     Ok(tokens.access)
@@ -430,10 +438,15 @@ fn github_error(e: anyhow::Error) -> AppError {
     let status = e
         .downcast_ref::<reqwest::Error>()
         .and_then(reqwest::Error::status);
-    if status == Some(reqwest::StatusCode::UNAUTHORIZED) {
-        return AppError::GitHubAuth(REAUTH.into());
+    match status {
+        Some(reqwest::StatusCode::UNAUTHORIZED) => AppError::GitHubAuth(REAUTH.into()),
+        // Rate limits, SSO enforcement on an organization, ...
+        Some(status) => {
+            tracing::warn!("GitHub API: {e:#}");
+            AppError::BadRequest(format!("GitHub refused the request ({status})"))
+        }
+        None => AppError::Internal(e.context("GitHub API")),
     }
-    AppError::Internal(e.context("GitHub API"))
 }
 
 /// `owner/name`, as GitHub allows them.

@@ -207,7 +207,9 @@ mod tests {
         let p = s.previews(Some(&lapsed.state), t1, 0.9).unwrap();
         assert!(p.again < p.hard && p.hard < p.good && p.good < p.easy);
 
-        let good = s.review(Some(&lapsed.state), Rating::Good, t1, 0.9).unwrap();
+        let good = s
+            .review(Some(&lapsed.state), Rating::Good, t1, 0.9)
+            .unwrap();
         assert_eq!(good.scheduled_days, p.good);
         assert_eq!(good.state.due - t1, Duration::days(p.good as i64));
     }

@@ -20,7 +20,11 @@ UPDATE repos SET full_name = substr(full_name, 1, length(full_name) - 4)
 WHERE full_name LIKE '%.git';
 -- Anything else (another host) has to be picked again. Entries and review
 -- state are kept: they are keyed by user and entry id, not by repo.
-DELETE FROM repos WHERE full_name IS NULL OR full_name NOT LIKE '%_/_%';
+-- Exactly `owner/name`: not `owner`, and not `owner/name/tree/main`.
+DELETE FROM repos
+WHERE full_name IS NULL
+   OR full_name NOT LIKE '%_/_%'
+   OR instr(substr(full_name, instr(full_name, '/') + 1), '/') > 0;
 
 ALTER TABLE repos DROP COLUMN url;
 ALTER TABLE repos DROP COLUMN access_token;

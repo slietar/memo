@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, ApiError, type GitHubRepos, type Me, type Repo } from '../api';
+import { api, ApiError, GITHUB_SIGN_IN_URL, type GitHubRepos, type Me, type Repo } from '../api';
 import { syncNow, type SyncStatus } from '../sync';
 import { Notifications } from './Notifications';
 
@@ -24,6 +24,8 @@ export function Settings({
   const [message, setMessage] = useState<string | null>(null);
   /** The GitHub token is gone or revoked: only signing in again helps. */
   const [reauth, setReauth] = useState(false);
+  /** Why the list of GitHub repos couldn't be loaded. */
+  const [listError, setListError] = useState<string | null>(null);
   const [retention, setRetention] = useState(me.desired_retention);
 
   function showError(err: unknown) {
@@ -40,7 +42,17 @@ export function Settings({
         setBranch(r?.branch ?? '');
       })
       .catch(() => setMessage('Settings need a connection.'));
-    api.githubRepos().then(setChoices).catch(showError);
+    api
+      .githubRepos()
+      .then(setChoices)
+      .catch((err) => {
+        if (err instanceof ApiError && err.code === 'github_reauth') setReauth(true);
+        setListError(
+          navigator.onLine
+            ? `Couldn't load your repositories: ${(err as Error).message}`
+            : 'Your repositories need a connection.',
+        );
+      });
   }, []);
 
   const shown = useMemo(() => {
@@ -49,6 +61,9 @@ export function Settings({
     return q ? all.filter((r) => r.full_name.toLowerCase().includes(q)) : all;
   }, [choices, filter]);
   const pickedRepo = choices?.repos.find((r) => r.full_name === picked);
+  /** The saved repo, when GitHub no longer lists it (access removed). */
+  const savedMissing =
+    choices && repo && !choices.repos.some((r) => r.full_name === repo.full_name);
 
   async function saveAndSync(e: React.FormEvent) {
     e.preventDefault();
@@ -86,7 +101,14 @@ export function Settings({
           Memo reads Markdown entries from one of your GitHub repos and never writes to it.
         </p>
         <form onSubmit={saveAndSync}>
-          {choices === null && !reauth && <p className="muted small">Loading your repos…</p>}
+          {choices === null && !listError && <p className="muted small">Loading your repos…</p>}
+          {listError && <p className="error small">{listError}</p>}
+          {savedMissing && (
+            <p className="error small">
+              Memo can no longer see <strong>{repo.full_name}</strong> on GitHub. Give it access
+              again, or pick another repository.
+            </p>
+          )}
           {choices && (
             <>
               {choices.repos.length > 8 && (
@@ -149,8 +171,9 @@ export function Settings({
           </button>
         </form>
         {reauth && (
-          <button type="button" onClick={onLogout}>
-            Sign out to sign in again
+          // No sign-out first: that would drop reviews not yet uploaded.
+          <button type="button" onClick={() => location.assign(GITHUB_SIGN_IN_URL)}>
+            Sign in with GitHub again
           </button>
         )}
         {message && <p className="message">{message}</p>}

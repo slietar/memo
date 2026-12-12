@@ -8,6 +8,7 @@ use sqlx::SqlitePool;
 
 use crate::collections;
 use crate::entry;
+use crate::error::AppError;
 use crate::git::{self, RemoteSpec};
 use crate::github;
 use crate::state::AppState;
@@ -64,6 +65,7 @@ pub async fn sync_user(state: &AppState, user_id: i64) -> anyhow::Result<SyncRep
     };
 
     let repo_dir = state.data_dir.join("repos").join(format!("{user_id}.git"));
+    let full_name = repo.full_name.clone();
     let url = format!("https://github.com/{}.git", repo.full_name);
     let fetched = tokio::task::spawn_blocking(move || {
         git::fetch_snapshot(
@@ -80,8 +82,17 @@ pub async fn sync_user(state: &AppState, user_id: i64) -> anyhow::Result<SyncRep
     let snapshot = match fetched {
         Ok(s) => s,
         Err(e) => {
-            record_error(state, user_id, &format!("{e:#}")).await?;
-            return Err(e);
+            // Git's own error doesn't say why it was refused: ask GitHub
+            // whether the token still works and still reaches the repo.
+            let err = match github::find_repo(state, user_id, &full_name).await {
+                Err(e @ AppError::GitHubAuth(_)) => anyhow::Error::from(e),
+                Ok(None) => anyhow::Error::from(AppError::BadRequest(format!(
+                    "Memo can no longer read {full_name}: give it access on GitHub, or pick another repository"
+                ))),
+                _ => e,
+            };
+            record_error(state, user_id, &format!("{err:#}")).await?;
+            return Err(err);
         }
     };
 
