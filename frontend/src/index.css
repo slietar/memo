@@ -586,6 +586,17 @@ main {
   margin-bottom: 1rem;
 }
 
+.login .error {
+  text-align: center;
+}
+
+button.github {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 
+use crate::github::GitHubOAuth;
 use crate::push::Push;
 use crate::scheduler::Scheduler;
 
@@ -14,16 +15,19 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub scheduler: Arc<Scheduler>,
     pub push: Arc<Push>,
+    /// None when no OAuth app is configured: nobody can sign in.
+    pub github: Option<Arc<GitHubOAuth>>,
     sync_locks: Arc<Mutex<HashMap<i64, Arc<Mutex<()>>>>>,
 }
 
 impl AppState {
-    pub fn new(db: SqlitePool, data_dir: PathBuf, push: Push) -> Self {
+    pub fn new(db: SqlitePool, data_dir: PathBuf, push: Push, github: Option<GitHubOAuth>) -> Self {
         Self {
             db,
             data_dir,
             scheduler: Arc::new(Scheduler::new()),
             push: Arc::new(push),
+            github: github.map(Arc::new),
             sync_locks: Default::default(),
         }
     }

@@ -18,7 +18,6 @@ use crate::sync::{self, SyncReport};
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
         .route("/me", get(me).patch(update_me))
         .route("/repo", get(get_repo).put(put_repo))
@@ -31,34 +30,11 @@ pub fn router() -> Router<AppState> {
         .route("/review/queue", get(review_queue))
         .route("/review/sync", post(review_sync))
         .route("/stats", get(stats))
+        .merge(crate::github::router())
         .merge(crate::push::router())
 }
 
 // ---------------------------------------------------------------- auth
-
-#[derive(Deserialize)]
-struct LoginBody {
-    username: String,
-    password: String,
-}
-
-async fn login(
-    State(state): State<AppState>,
-    Json(body): Json<LoginBody>,
-) -> AppResult<Json<Value>> {
-    let row: Option<(i64, String)> =
-        sqlx::query_as("SELECT id, password_hash FROM users WHERE username = ?")
-            .bind(body.username.trim())
-            .fetch_optional(&state.db)
-            .await?;
-    match row {
-        Some((id, hash)) if auth::verify_password(&body.password, &hash) => {
-            let token = auth::create_session(&state.db, id).await?;
-            Ok(Json(json!({ "token": token })))
-        }
-        _ => Err(AppError::Unauthorized),
-    }
-}
 
 async fn logout(State(state): State<AppState>, parts: Parts) -> AppResult<Json<Value>> {
     if let Some(token) = auth::bearer(&parts) {
@@ -71,6 +47,7 @@ async fn me(user: AuthUser) -> Json<Value> {
     Json(json!({
         "id": user.id,
         "username": user.username,
+        "github_login": user.github_login,
         "desired_retention": user.desired_retention,
         "notify_enabled": user.notify_enabled,
         "notify_threshold": user.notify_threshold,

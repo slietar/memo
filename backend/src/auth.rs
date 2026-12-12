@@ -1,5 +1,3 @@
-use argon2::Argon2;
-use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use chrono::{Duration, Utc};
@@ -11,23 +9,6 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 const SESSION_DAYS: i64 = 180;
-
-pub fn hash_password(password: &str) -> anyhow::Result<String> {
-    Argon2::default()
-        .hash_password(password.as_bytes())
-        .map(|h| h.to_string())
-        .map_err(|e| anyhow::anyhow!("hashing password: {e}"))
-}
-
-pub fn verify_password(password: &str, hash: &str) -> bool {
-    PasswordHash::new(hash)
-        .map(|parsed| {
-            Argon2::default()
-                .verify_password(password.as_bytes(), &parsed)
-                .is_ok()
-        })
-        .unwrap_or(false)
-}
 
 fn hash_token(token: &str) -> String {
     hex(&Sha256::digest(token.as_bytes()))
@@ -65,6 +46,7 @@ pub async fn delete_session(db: &SqlitePool, token: &str) -> anyhow::Result<()> 
 pub struct AuthUser {
     pub id: i64,
     pub username: String,
+    pub github_login: Option<String>,
     pub desired_retention: f64,
     pub notify_enabled: bool,
     pub notify_threshold: i64,
@@ -88,7 +70,7 @@ impl FromRequestParts<AppState> for AuthUser {
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
         let token = bearer(parts).ok_or(AppError::Unauthorized)?;
         sqlx::query_as(
-            r#"SELECT u.id, u.username, u.desired_retention,
+            r#"SELECT u.id, u.username, u.github_login, u.desired_retention,
                       u.notify_enabled, u.notify_threshold,
                       u.quiet_start, u.quiet_end, u.timezone
                FROM sessions s JOIN users u ON u.id = s.user_id

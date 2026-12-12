@@ -263,7 +263,8 @@ export function Settings({
       <section>
         <h2>Account</h2>
         <p className="muted small">
-          Signed in as <strong>{me.username}</strong>.{' '}
+          Signed in as <strong>{me.github_login ?? me.username}</strong>
+          {me.github_login && ' with GitHub'}.{' '}
           {status.pending > 0 && `${status.pending} review(s) not yet uploaded.`}
         </p>
         <button onClick={onLogout}>Sign out</button>

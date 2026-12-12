@@ -105,8 +105,8 @@ The sample entries in `examples/` are a Git submodule ([slietar/memo-data](https
 ```sh
 # Backend (http://127.0.0.1:3000)
 cd backend
-MEMO_PASSWORD=change-me cargo run -- user add simon
-cargo run -- serve
+cargo run -- user add <your-github-login>
+MEMO_GITHUB_CLIENT_ID=... MEMO_GITHUB_CLIENT_SECRET=... cargo run -- serve
 
 # Frontend (http://localhost:5173, proxies /api to the backend)
 cd frontend
@@ -118,7 +118,9 @@ The dev server doesn't register the service worker, so notifications can't
 be turned on there. Use `MEMO_DEV_SW=1 npm run dev` to try them; `localhost`
 counts as a secure origin, so push works on it.
 
-Sign in, open **Settings**, enter your repo URL (and a token if it's private),
+Sign in with GitHub (see [Sign-in](#sign-in) for the OAuth app; for
+development, register a second one whose callback URL is
+`http://localhost:5173/api/auth/github/callback`), open **Settings**, enter your repo URL (and a token if it's private),
 and press **Save and fetch**.
 
 Tests: `cargo test` in `backend/`. Frontend formatting is Prettier (semicolons on): `npm run format`, or `npm run format:check` in CI.
@@ -144,10 +146,33 @@ Configuration (flags or env vars):
 | `MEMO_LISTEN` | `127.0.0.1:3000` | |
 | `MEMO_STATIC_DIR` | none | Built frontend to serve at `/` |
 | `MEMO_SYNC_INTERVAL_MINUTES` | `30` | Background re-sync of every repo, `0` to disable |
+| `MEMO_GITHUB_CLIENT_ID` | none | GitHub OAuth app used to sign in (see [Sign-in](#sign-in)) |
+| `MEMO_GITHUB_CLIENT_SECRET` | none | Its client secret |
 | `MEMO_VAPID_SUBJECT` | `https://github.com/slietar/memo` | Contact URL (`mailto:` or `https:`) sent to push services; Apple rejects `localhost` |
 
-User management is from the CLI: `memo-server user add|passwd|list`, and
-`memo-server sync <user>` to sync one repo by hand.
+User management is from the CLI: `memo-server user add <github-login>`,
+`memo-server user github <username> <github-login>`, `memo-server user list`,
+and `memo-server sync <user>` to sync one repo by hand.
+
+### Sign-in
+
+Memo has no passwords: you sign in with GitHub. Only GitHub accounts added
+with `memo-server user add <github-login>` get in; anyone else is turned
+away after GitHub's page.
+
+1. Register an OAuth app at **GitHub → Settings → Developer settings → OAuth
+   Apps → New OAuth App**, with *Homepage URL* `https://memo.example.com` and
+   *Authorization callback URL*
+   `https://memo.example.com/api/auth/github/callback`.
+2. Generate a client secret, and set `MEMO_GITHUB_CLIENT_ID` and
+   `MEMO_GITHUB_CLIENT_SECRET`.
+
+Memo asks for no scopes and only reads the account's id and login, then
+discards the GitHub token. The first sign-in records the account's numeric
+id, so renaming the GitHub account later doesn't lock you out.
+
+Users created when Memo had passwords keep their data: link each to a
+GitHub account with `memo-server user github <username> <github-login>`.
 
 ## Docker
 
@@ -165,9 +190,13 @@ To deploy on a server with HTTPS, use `compose.yaml`, which runs Memo behind
 Caddy. Caddy gets and renews a Let's Encrypt certificate on its own:
 
 ```sh
-echo "MEMO_DOMAIN=memo.example.com" > .env
+cat > .env <<EOF
+MEMO_DOMAIN=memo.example.com
+MEMO_GITHUB_CLIENT_ID=...
+MEMO_GITHUB_CLIENT_SECRET=...
+EOF
 docker compose up -d --build
-scripts/add-user.sh root@SERVER simon   # from your machine, over SSH
+scripts/add-user.sh root@SERVER your-github-login   # from your machine, over SSH
 ```
 
 The domain's DNS must point at the server, with ports 80 and 443 open. If
@@ -199,22 +228,24 @@ the same environment variables (handy in a `.envrc`):
 | `MEMO_HOST` | SSH host of the server, e.g. `root@memo.example.com` |
 | `MEMO_REMOTE_DIR` | checkout on the server (default `memo`, i.e. `~/memo`) |
 | `MEMO_DOMAIN` | public domain, for `setup.sh` |
+| `MEMO_GITHUB_CLIENT_ID`, `MEMO_GITHUB_CLIENT_SECRET` | GitHub OAuth app, for `setup.sh` (sent over stdin) |
 | `MEMO_PLATFORM` | image platform for `update.sh` (default `linux/amd64`) |
 
 - `scripts/setup.sh`: first-time setup. Installs Docker, clones this repo
   (if the server can't read it, it prints a deploy key to add and exits),
-  writes `.env`, then runs `update.sh`.
+  writes `.env` (domain and GitHub OAuth app), then runs `update.sh`.
 - `scripts/update.sh`: builds the image locally, copies it over, `git pull`s
   and restarts. The server never compiles anything.
-- `scripts/add-user.sh <username>`: creates a user.
+- `scripts/add-user.sh <github-login>`: lets a GitHub account sign in.
 
 ## API
 
-All routes are under `/api` and, except login, need `Authorization: Bearer <token>`.
+All routes are under `/api` and, except sign-in, need `Authorization: Bearer <token>`.
 
 | Method | Path | |
 |---|---|---|
-| POST | `/auth/login` | `{username, password}` → `{token}` |
+| GET | `/auth/github` | starts GitHub sign-in (browser navigation) |
+| GET | `/auth/github/callback` | GitHub's redirect; ends at `/#token=...`, or `/#auth_error=...` |
 | POST | `/auth/logout` | |
 | GET / PATCH | `/me` | profile, `desired_retention`, notification settings (`notify_enabled`, `notify_threshold`, `quiet_start`, `quiet_end` in minutes, `timezone`) |
 | GET / PUT | `/repo` | `{url, branch?, access_token?, ssh_private_key?}`; omit a secret to keep it, `null` removes it |
