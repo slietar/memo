@@ -8,6 +8,7 @@ mod github;
 mod push;
 mod scheduler;
 mod state;
+mod stats;
 mod sync;
 
 use std::net::SocketAddr;

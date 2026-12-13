@@ -8,15 +8,16 @@ import { Library } from './components/Library';
 import { Login } from './components/Login';
 import { Review } from './components/Review';
 import { Settings } from './components/Settings';
+import { Stats } from './components/Stats';
 
-type Tab = 'review' | 'library' | 'settings';
+type Tab = 'review' | 'library' | 'stats' | 'settings';
 
 const ME_KEY = 'memo.me';
 
 // Back from GitHub: keep the token, or the reason it failed. Outside the
 // component so it runs once, before the first render.
 const authError = takeAuthRedirect();
-const TABS: Tab[] = ['review', 'library', 'settings'];
+const TABS: Tab[] = ['review', 'library', 'stats', 'settings'];
 
 /** `?tab=review` (from a notification) picks the tab once, then is dropped. */
 function initialTab(): Tab {
@@ -142,6 +143,7 @@ export default function App() {
       <main>
         {tab === 'review' && <Review syncing={status?.syncing ?? false} />}
         {tab === 'library' && <Library />}
+        {tab === 'stats' && <Stats />}
         {tab === 'settings' && me && status && (
           <Settings
             me={me}
