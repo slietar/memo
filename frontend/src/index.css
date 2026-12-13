@@ -1054,6 +1054,12 @@ kbd {
   margin-bottom: 1.25rem;
 }
 
+.stats.stale .stats-summary,
+.stats.stale .stats-grid {
+  opacity: 0.45;
+  transition: opacity 0.2s 0.15s;
+}
+
 .stats-summary {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));

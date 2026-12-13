@@ -28,13 +28,15 @@ pub const FORECAST_DAYS: usize = 30;
 pub const RETENTION_MONTHS: usize = 12;
 /// Cards listed as hardest.
 pub const HARDEST: usize = 5;
+/// Longest period asked for, in days; anything longer is all time anyway.
+pub const MAX_DAYS: i64 = 100 * 366;
 
 #[derive(Deserialize)]
 pub struct StatsQuery {
     /// A folder; every collection when absent or empty.
     collection: Option<String>,
-    /// Only reviews from the last N days count for the period figures.
-    /// Absent or 0 for all time.
+    /// Only reviews from the last N local days, today included, count for
+    /// the period figures. Absent or 0 for all time.
     days: Option<i64>,
 }
 
@@ -46,6 +48,9 @@ pub struct LogRow {
     pub reviewed_at: DateTime<Utc>,
     pub scheduled_days: Option<f64>,
     pub applied: bool,
+    /// False when the entry isn't in `entries` at all: then `collection`
+    /// is unknown rather than the repo root.
+    pub known: bool,
     pub collection: Option<String>,
 }
 
@@ -186,12 +191,13 @@ pub async fn handler(
     let now = Utc::now();
     let tz: Tz = user.timezone.parse().unwrap_or(Tz::UTC);
     let collection = query.collection.filter(|c| !c.is_empty());
-    let days = query.days.filter(|d| *d > 0);
+    let days = query.days.filter(|d| *d > 0).map(|d| d.min(MAX_DAYS));
 
     // Every review, whatever folder the entry is in now: history stays
     // history even if a folder was switched off since.
     let logs: Vec<LogRow> = sqlx::query_as(concat!(
-        r#"SELECT l.entry_id, l.rating, l.reviewed_at, l.scheduled_days, l.applied, e.collection
+        r#"SELECT l.entry_id, l.rating, l.reviewed_at, l.scheduled_days, l.applied,
+                  e.id IS NOT NULL AS known, e.collection
            FROM review_log l
            LEFT JOIN entries e ON e.user_id = l.user_id AND e.id = l.entry_id
            WHERE l.user_id = ? AND "#,
@@ -297,8 +303,9 @@ pub fn compute(
 ) -> Stats {
     let local = |t: DateTime<Utc>| t.with_timezone(&tz).date_naive();
     let today = local(now);
-    let since = days.map(|d| now - Duration::days(d));
-    let in_period = |t: DateTime<Utc>| since.is_none_or(|s| t >= s);
+    // Whole local days: "7 days" is today and the 6 before it.
+    let start = days.map(|d| today - Duration::days(d - 1));
+    let in_period = |day: NaiveDate| start.is_none_or(|s| day >= s);
 
     // The interval each entry was on before a review: the last applied
     // review's scheduled_days. Logs are in time order.
@@ -344,19 +351,24 @@ pub fn compute(
                 .add(remembered);
         }
 
-        if !in_period(l.reviewed_at) {
+        if !in_period(day) {
             continue;
         }
-        let col = l.collection.as_deref().unwrap_or("");
+        // Reviews of entries that are gone count in the totals, not in a folder.
+        let col = l.known.then(|| l.collection.as_deref().unwrap_or(""));
         period_reviews += 1;
         period_days.insert(day);
-        *col_reviews.entry(col).or_default() += 1;
+        if let Some(col) = col {
+            *col_reviews.entry(col).or_default() += 1;
+        }
         if (1..=4).contains(&l.rating) {
             ratings[(l.rating - 1) as usize] += 1;
         }
         if let Some(i) = before.filter(|i| *i >= 1.0) {
             all.add(remembered);
-            col_retention.entry(col).or_default().add(remembered);
+            if let Some(col) = col {
+                col_retention.entry(col).or_default().add(remembered);
+            }
             if i >= MATURE_DAYS {
                 mature.add(remembered);
             } else {
@@ -425,16 +437,16 @@ pub fn compute(
             .entry(c.collection.as_deref().unwrap_or(""))
             .or_default();
         col.0 += 1;
+        if c.suspended {
+            counts.suspended += 1;
+            continue;
+        }
         let ivl = c
             .state
             .as_ref()
             .map(|s| (s.due - s.last_review).num_seconds() as f64 / 86_400.0);
         if ivl.is_some_and(|i| i >= MATURE_DAYS) {
             col.1 += 1;
-        }
-        if c.suspended {
-            counts.suspended += 1;
-            continue;
         }
         let (Some(s), Some(ivl)) = (&c.state, ivl) else {
             counts.unseen += 1;
@@ -482,6 +494,11 @@ pub fn compute(
         })
         .collect();
 
+    // Folders with entries now, and folders reviewed in the period whose
+    // entries have since moved, been switched off or been deleted.
+    for name in col_reviews.keys() {
+        col_cards.entry(name).or_default();
+    }
     let by_collection = col_cards
         .into_iter()
         .map(|(name, (n, mature))| CollectionStats {
@@ -544,6 +561,7 @@ mod tests {
             reviewed_at: at(t),
             scheduled_days: Some(scheduled),
             applied: true,
+            known: true,
             collection: Some("geo".into()),
         }
     }
@@ -622,6 +640,54 @@ mod tests {
         assert_eq!(s.today.new, 0);
         assert_eq!(s.activity.len() as i64, ACTIVITY_DAYS);
         assert_eq!(s.activity.last().unwrap().count, 1);
+    }
+
+    #[test]
+    fn period_is_whole_local_days() {
+        // Now is midday on the 13th: a week is the 7th to the 13th, so a
+        // review in the afternoon of the 6th is out, though within 168 hours.
+        let logs = vec![
+            log("a", 3, "2026-12-06T15:00:00Z", 1.0),
+            log("a", 3, "2026-12-07T08:00:00Z", 1.0),
+            log("a", 3, "2026-12-13T08:00:00Z", 1.0),
+        ];
+        let s = compute(
+            &logs,
+            &[],
+            at("2026-12-13T12:00:00Z"),
+            Tz::UTC,
+            Some(7),
+            0.9,
+        );
+        assert_eq!(s.period.reviews, 2);
+        assert_eq!(s.period.active_days, 2);
+        assert_eq!(s.period.days, 7);
+    }
+
+    #[test]
+    fn folders_cover_reviews_of_moved_and_missing_entries() {
+        let mut moved = log("a", 3, "2026-12-12T10:00:00Z", 1.0);
+        moved.collection = Some("old".into());
+        let mut missing = log("b", 3, "2026-12-12T11:00:00Z", 1.0);
+        missing.known = false;
+        missing.collection = None;
+        let mut suspended = card("s", "2027-03-01T00:00:00Z", "2026-12-01T00:00:00Z", 0);
+        suspended.suspended = true;
+        let s = compute(
+            &[moved, missing],
+            &[suspended],
+            at("2026-12-13T12:00:00Z"),
+            Tz::UTC,
+            None,
+            0.9,
+        );
+        assert_eq!(s.period.reviews, 2);
+        let names: Vec<_> = s
+            .by_collection
+            .iter()
+            .map(|c| (c.name.as_str(), c.reviews, c.mature))
+            .collect();
+        assert_eq!(names, [("geo", 0, 0), ("old", 1, 0)]);
     }
 
     #[test]

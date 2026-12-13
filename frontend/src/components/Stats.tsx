@@ -35,7 +35,8 @@ const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 
 
 export function Stats() {
   const [filter, setFilterState] = useState(loadFilter);
-  const [stats, setStats] = useState<StatsDetails | null>(null);
+  // The figures and the filter they were fetched for.
+  const [loaded, setLoaded] = useState<{ key: string; stats: StatsDetails } | null>(null);
   const [collections, setCollections] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,13 +53,15 @@ export function Stats() {
       .catch(() => {});
   }, []);
 
+  const key = `${filter.collection}|${filter.days}`;
+
   useEffect(() => {
     let live = true;
     api
       .statsDetails({ collection: filter.collection || undefined, days: filter.days })
       .then((s) => {
         if (!live) return;
-        setStats(s);
+        setLoaded({ key: `${filter.collection}|${filter.days}`, stats: s });
         setError(null);
       })
       .catch(() => live && setError('Statistics need a connection.'));
@@ -75,7 +78,14 @@ export function Stats() {
     return names.map((name) => ({ name, ...treeLabel(name, listed) }));
   }, [collections, filter.collection]);
 
-  const range = RANGES.find((r) => r.days === filter.days) ?? RANGES[1];
+  // While another filter loads, its old figures stay up, faded; if it can't
+  // load, they go, rather than show under the wrong labels.
+  const stale = loaded !== null && loaded.key !== key;
+  const stats = stale && error ? null : (loaded?.stats ?? null);
+
+  // Words for the period the figures on screen are for.
+  const range =
+    RANGES.find((r) => r.days === (stats ? (stats.days ?? 0) : filter.days)) ?? RANGES[1];
 
   const toolbar = (
     <div className="review-toolbar stats-toolbar">
@@ -134,7 +144,7 @@ export function Stats() {
   const { retention, period, cards, today, streak } = stats;
 
   return (
-    <div className="stats">
+    <div className={stale ? 'stats stale' : 'stats'} aria-busy={stale}>
       {head}
       {toolbar}
       {error && <p className="message error">{error}</p>}
