@@ -30,6 +30,7 @@ pub fn router() -> Router<AppState> {
         .route("/review/queue", get(review_queue))
         .route("/review/sync", post(review_sync))
         .route("/stats", get(stats))
+        .route("/stats/details", get(crate::stats::handler))
         .merge(crate::github::router())
         .merge(crate::push::router())
 }

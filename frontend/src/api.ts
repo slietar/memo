@@ -153,6 +153,55 @@ export interface Stats {
   reviews_24h: number;
 }
 
+/** From `GET /stats/details`; rates are 0 to 1, null when nothing counted. */
+export interface StatsDetails {
+  days: number | null;
+  target_retention: number;
+  today: { reviews: number; new: number; due_tomorrow: number };
+  streak: { current: number; best: number };
+  period: {
+    reviews: number;
+    active_days: number;
+    days: number;
+    /** Again, Hard, Good, Easy. */
+    ratings: [number, number, number, number];
+  };
+  retention: {
+    rate: number | null;
+    count: number;
+    young: number | null;
+    mature: number | null;
+    predicted: number | null;
+  };
+  retention_by_month: { month: string; rate: number | null; count: number }[];
+  /** Reviews per local day, oldest first, ending today. */
+  activity: { date: string; count: number }[];
+  /** Cards due each day from today on; today includes overdue cards. */
+  forecast: number[];
+  cards: {
+    total: number;
+    unseen: number;
+    learning: number;
+    young: number;
+    mature: number;
+    suspended: number;
+  };
+  by_collection: {
+    name: string;
+    cards: number;
+    mature: number;
+    retention: number | null;
+    reviews: number;
+  }[];
+  hardest: {
+    id: string;
+    title: string;
+    collection: string | null;
+    lapses: number;
+    recall: number | null;
+  }[];
+}
+
 const TOKEN_KEY = 'memo.token';
 
 export const getToken = () => localStorage.getItem(TOKEN_KEY);
@@ -263,4 +312,10 @@ export const api = {
   syncReviews: (reviews: ReviewIn[]) =>
     request<ReviewSyncResult>('POST', '/review/sync', { reviews }),
   stats: () => request<Stats>('GET', '/stats'),
+  statsDetails: (params: { collection?: string; days?: number }) => {
+    const qs = new URLSearchParams();
+    if (params.collection) qs.set('collection', params.collection);
+    if (params.days) qs.set('days', String(params.days));
+    return request<StatsDetails>('GET', `/stats/details?${qs}`);
+  },
 };

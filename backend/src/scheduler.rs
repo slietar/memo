@@ -129,6 +129,12 @@ impl Scheduler {
         })
     }
 
+    /// Chance, from 0 to 1, that the card is remembered at `at`.
+    pub fn retrievability(&self, state: &CardState, at: DateTime<Utc>) -> f64 {
+        let elapsed = ((at - state.last_review).num_seconds().max(0) as f32) / 86_400.0;
+        f64::from(self.fsrs.current_retrievability(state.memory(), elapsed))
+    }
+
     pub fn previews(
         &self,
         prev: Option<&CardState>,
