@@ -51,4 +51,3 @@ USER memo
 VOLUME /data
 EXPOSE 3000
 ENTRYPOINT ["tini", "--", "memo-server"]
-CMD ["serve"]

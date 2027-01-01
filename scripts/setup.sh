@@ -16,6 +16,8 @@
 #                    GitHub OAuth app used to sign in (required the first
 #                    time; sent over stdin, never on a command line)
 #   MEMO_GITHUB_APP_SLUG  GitHub App only: its URL name (github.com/apps/<slug>)
+#   MEMO_USERS       who can sign in: comma-separated `username=github-login`,
+#                    or `github-login` (required the first time)
 #   MEMO_REPO        git URL to clone (default: this checkout's origin)
 set -eu
 
@@ -91,8 +93,15 @@ ssh "$host" "grep -q '^MEMO_GITHUB_CLIENT_SECRET=.' $(q "$dir")/.env" || {
   echo "MEMO_GITHUB_CLIENT_ID and MEMO_GITHUB_CLIENT_SECRET and run setup.sh again." >&2
 }
 
-scripts/update.sh "$host"
+if [ -n "${MEMO_USERS:-}" ]; then
+  printf '%s\n' "$MEMO_USERS" |
+    ssh "$host" "cd $(q "$dir") && umask 077 && read -r users &&
+      { grep -v '^MEMO_USERS=' .env || true; printf 'MEMO_USERS=%s\n' \"\$users\"; } > .env.tmp &&
+      mv .env.tmp .env"
+fi
+ssh "$host" "grep -q '^MEMO_USERS=.' $(q "$dir")/.env" || {
+  echo "warning: no MEMO_USERS in .env, so nobody can sign in. Set it" >&2
+  echo "(e.g. MEMO_USERS=your-github-login) and run setup.sh again." >&2
+}
 
-echo
-echo "Done. Allow your GitHub account to sign in with:"
-echo "  scripts/add-user.sh $host <github-login>"
+scripts/update.sh "$host"

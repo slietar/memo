@@ -5,9 +5,9 @@
 #   MEMO_DOMAIN=memo.example.com
 #   MEMO_GITHUB_CLIENT_ID=...
 #   MEMO_GITHUB_CLIENT_SECRET=...
+#   MEMO_USERS=<github-login>
 #   EOF
 #   docker compose up -d --build
-#   docker compose exec memo memo-server user add <github-login>
 #
 # The domain's DNS must point at this machine, and ports 80 and 443 must be
 # reachable from the internet.
@@ -30,6 +30,9 @@ services:
       MEMO_GITHUB_CLIENT_SECRET: ${MEMO_GITHUB_CLIENT_SECRET:-}
       # GitHub App only: its URL name, github.com/apps/<slug>.
       MEMO_GITHUB_APP_SLUG: ${MEMO_GITHUB_APP_SLUG:-}
+      # Who can sign in: comma-separated `username=github-login`, or
+      # `github-login` for a user named after it.
+      MEMO_USERS: ${MEMO_USERS:-}
 
   caddy:
     image: caddy:2

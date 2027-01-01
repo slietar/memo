@@ -4,7 +4,7 @@
 #
 #   scripts/update.sh [ssh-host]
 #
-# Environment (same as add-user.sh):
+# Environment (same as setup.sh):
 #   MEMO_HOST        SSH host, if not given as an argument
 #   MEMO_REMOTE_DIR  checkout on the server (default: memo, i.e. ~/memo)
 #   MEMO_PLATFORM    image platform (default: linux/amd64)

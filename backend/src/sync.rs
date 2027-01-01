@@ -231,7 +231,10 @@ pub fn spawn_periodic(state: AppState, every: std::time::Duration) {
         ticker.tick().await; // skip the immediate first tick
         loop {
             ticker.tick().await;
-            let users: Vec<i64> = match sqlx::query_scalar("SELECT user_id FROM repos")
+            let users: Vec<i64> = match sqlx::query_scalar(
+                // Users who can still sign in.
+                "SELECT r.user_id FROM repos r JOIN users u ON u.id = r.user_id WHERE u.github_login IS NOT NULL",
+            )
                 .fetch_all(&state.db)
                 .await
             {

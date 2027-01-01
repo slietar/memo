@@ -311,6 +311,8 @@ async fn run_reminders(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<(
                   timezone, notify_armed, last_notified_at
            FROM users
            WHERE notify_enabled = 1
+             -- Users who can still sign in.
+             AND github_login IS NOT NULL
              AND EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.user_id = users.id)"#,
     )
     .fetch_all(&state.db)
