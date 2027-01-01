@@ -92,11 +92,24 @@ Requirements: Rust (stable), Node 22+.
 
 The sample entries in `examples/` are a Git submodule ([slietar/memo-data](https://github.com/slietar/memo-data)): clone with `git clone --recurse-submodules`, or run `git submodule update --init` in an existing checkout.
 
+Write a [configuration](#configuration) for development, say
+`backend/memo.toml` (ignored by Git):
+
+```toml
+dataDir = "./data"
+
+[github]
+clientId = "..."
+clientSecret = { value = "..." }
+
+[users.you]
+githubUsername = "your-github-login"
+```
+
 ```sh
 # Backend (http://127.0.0.1:3000)
 cd backend
-cargo run -- user add <your-github-login>
-MEMO_GITHUB_CLIENT_ID=... MEMO_GITHUB_CLIENT_SECRET=... cargo run -- serve
+cargo run -- --config memo.toml
 
 # Frontend (http://localhost:5173, proxies /api to the backend)
 cd frontend
@@ -117,38 +130,68 @@ Tests: `cargo test` in `backend/`. Frontend formatting is Prettier (semicolons o
 
 ## Running it for real
 
+On NixOS, use the [module](#nixos). Otherwise:
+
 ```sh
 cd frontend && npm ci && npm run build
 cd ../backend && cargo build --release
-MEMO_DATA_DIR=/var/lib/memo \
-  ./target/release/memo-server serve --listen 0.0.0.0:3000 --static-dir ../frontend/dist
+./target/release/memo-server --config /etc/memo.toml
 ```
 
-The one binary serves both the API and the PWA. Put it behind HTTPS (Caddy,
-nginx, Tailscale Serve...): service workers and "Add to Home Screen" need a
-secure origin.
+with `staticDir` pointing at `frontend/dist`. The one binary serves both the
+API and the PWA. Put it behind HTTPS (Caddy, nginx, Tailscale Serve...):
+service workers and "Add to Home Screen" need a secure origin. The reverse
+proxy should mark `/`, `/index.html`, `/sw.js`, `/push-sw.js`,
+`/registerSW.js` and `/manifest.webmanifest` as `Cache-Control: no-cache`,
+so that browsers and CDNs never keep serving an old version of the app.
 
-Configuration (flags or env vars):
+### Configuration
 
-| Env var | Default | |
+Everything is in the TOML file given with `--config`:
+
+| Key | Default | |
 |---|---|---|
-| `MEMO_DATA_DIR` | `./data` | SQLite DB and repo mirrors |
-| `MEMO_LISTEN` | `127.0.0.1:3000` | |
-| `MEMO_STATIC_DIR` | none | Built frontend to serve at `/` |
-| `MEMO_SYNC_INTERVAL_MINUTES` | `30` | Background re-sync of every repo, `0` to disable |
-| `MEMO_GITHUB_CLIENT_ID` | none | GitHub OAuth app used to sign in (see [Sign-in](#sign-in)) |
-| `MEMO_GITHUB_CLIENT_SECRET` | none | Its client secret |
-| `MEMO_GITHUB_APP_SLUG` | none | GitHub App only: its URL name, for the "choose repos" link |
-| `MEMO_VAPID_SUBJECT` | `https://github.com/slietar/memo` | Contact URL (`mailto:` or `https:`) sent to push services; Apple rejects `localhost` |
+| `dataDir` | `./data` | SQLite DB and repo mirrors |
+| `listen` | `127.0.0.1:3000` | |
+| `staticDir` | none | Built frontend to serve at `/` |
+| `syncIntervalMinutes` | `30` | Background re-sync of every repo, `0` to disable |
+| `vapidSubject` | `https://github.com/slietar/memo` | Contact URL (`mailto:` or `https:`) sent to push services; Apple rejects `localhost` |
+| `github.clientId` | | GitHub App or OAuth app used to sign in (see [Sign-in](#sign-in)); without `github`, nobody can |
+| `github.clientSecret` | | Its client secret |
+| `github.appSlug` | none | GitHub App only: its URL name, for the "choose repos" link |
+| `users` | none | Who can sign in (see [Users](#users)) |
 
-User management is from the CLI: `memo-server user add <github-login>`,
-`memo-server user github <username> <github-login>`, `memo-server user list`,
-and `memo-server sync <user>` to sync one repo by hand.
+Secrets are either read from a file, `{ file = "..." }`, or given inline,
+`{ value = "..." }`. With files, the configuration itself holds no secret:
+
+```toml
+dataDir = "/var/lib/memo"
+vapidSubject = "https://memo.example.com"
+
+[github]
+clientId = "Iv23..."
+clientSecret = { file = "/run/secrets/memo-github-client-secret" }
+appSlug = "my-memo"
+
+[users.simon]
+githubUsername = "slietar"
+```
+
+### Users
+
+`users` lists everyone who can sign in, each with the GitHub username they
+sign in with. It's applied at every start, so it's the whole list:
+
+- A new entry creates the user.
+- Changing a user's `githubUsername` signs them out; they sign in again with
+  the new account.
+- Removing a user signs them out and stops their background syncs and
+  notifications. Their data is kept: putting them back restores it.
 
 ### Sign-in
 
-Memo has no passwords: you sign in with GitHub. Only GitHub accounts added
-with `memo-server user add <github-login>` get in; anyone else is turned
+Memo has no passwords: you sign in with GitHub. Only GitHub accounts listed
+in [`users`](#users) get in; anyone else is turned
 away after GitHub's page. The same sign-in gives Memo the token it uses to
 list and fetch your repos.
 
@@ -172,85 +215,54 @@ GitHub App**:
 4. Create it, generate a client secret, then **Install App** on your
    account and choose the repos Memo may read (you can change them later;
    Settings links there).
-5. Set `MEMO_GITHUB_CLIENT_ID` (the *Client ID*, `Iv…`),
-   `MEMO_GITHUB_CLIENT_SECRET`, and `MEMO_GITHUB_APP_SLUG` (the app's URL
-   name, from `github.com/apps/<slug>`).
+5. Set `github.clientId` (the *Client ID*, `Iv…`), `github.clientSecret`,
+   and `github.appSlug` (the app's URL name, from `github.com/apps/<slug>`).
 
 **OAuth app:** **GitHub → Settings → Developer settings → OAuth Apps → New
 OAuth App**, with the same homepage and callback URLs. Generate a client
-secret and set `MEMO_GITHUB_CLIENT_ID` and `MEMO_GITHUB_CLIENT_SECRET`.
+secret and set `github.clientId` and `github.clientSecret`.
 
-The first sign-in records the account's numeric id, so renaming the GitHub
-account later doesn't lock you out.
+If you rename your GitHub account, update its `githubUsername` in `users`
+too: until then, the account can't sign in.
 
-Users created when Memo had passwords keep their data: link each to a
-GitHub account with `memo-server user github <username> <github-login>`.
-Everyone signs in again once after this version (to give Memo a token that
-can read repos). Repos set up with a github.com URL carry over; others have
-to be picked again in Settings.
+Users created when Memo had passwords keep their data: list each under its
+existing username with its GitHub username
+(`users.<username>.githubUsername`). Everyone signs in again once after this
+version (to give Memo a token that can read repos). Repos set up with a
+github.com URL carry over; others have to be picked again in Settings.
 
-## Docker
+## NixOS
 
-The `Dockerfile` builds one image with the server and the built PWA, for `linux/amd64` and `linux/arm64` (Rust is cross-compiled,
-so building the arm64 image on an x86 machine doesn't need emulation):
+The flake provides the server (`packages.server`), the built PWA
+(`packages.web`) and a NixOS module, which runs Memo as a systemd
+`DynamicUser` with its data in `/var/lib/memo` (that is,
+`/var/lib/private/memo`). `config` is written to the TOML file above, in the
+Nix store, so secrets go in files, passed as systemd credentials:
 
-```sh
-docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/you/memo:latest --push .
-# or just for the machine you're on:
-docker build -t memo .
+```nix
+{
+  imports = [ memo.nixosModules.default ];
+
+  services.memo = {
+    enable = true;
+    port = 3000; # on 127.0.0.1, behind your reverse proxy
+    config = {
+      vapidSubject = "https://memo.example.com";
+      github.clientId = "Iv23...";
+      github.clientSecret.file = "/run/credentials/memo.service/github-client-secret";
+      github.appSlug = "my-memo";
+      users.simon.githubUsername = "slietar";
+    };
+  };
+
+  systemd.services.memo.serviceConfig.LoadCredential = [
+    "github-client-secret:${config.age.secrets.memo-github-client-secret.path}"
+  ];
+}
 ```
 
-To deploy on a server with HTTPS, use `compose.yaml`, which runs Memo behind
-Caddy. Caddy gets and renews a Let's Encrypt certificate on its own:
-
-```sh
-cat > .env <<EOF
-MEMO_DOMAIN=memo.example.com
-MEMO_GITHUB_CLIENT_ID=...
-MEMO_GITHUB_CLIENT_SECRET=...
-EOF
-docker compose up -d --build
-scripts/add-user.sh root@SERVER your-github-login   # from your machine, over SSH
-```
-
-The domain's DNS must point at the server, with ports 80 and 443 open. If
-the domain is on Cloudflare, either leave the record unproxied (grey cloud) or
-set SSL/TLS to *Full (strict)*. The Caddyfile also marks `sw.js` and
-`index.html` as `no-cache`, so a CDN never serves a stale app version.
-
-Memo runs as an unprivileged user. Everything that needs to persist (SQLite
-DB, repo mirrors) is in the `memo-data` volume.
-To update, pull or copy the new code and run `docker compose up -d --build`.
-
-Compiling needs well over 1 GB of RAM. On a small server, build the image on
-your own machine and copy it over instead (`--platform` must match the
-server; most VPSs are `linux/amd64`):
-
-```sh
-docker buildx build --platform linux/amd64 -t memo:latest --load .
-docker save memo:latest | gzip | ssh you@server 'gunzip | docker load'
-ssh you@server 'cd memo && docker compose up -d'
-```
-
-### Deploy scripts
-
-`scripts/` automates the above from your own machine, over SSH. All three read
-the same environment variables (handy in a `.envrc`):
-
-| Variable | |
-|---|---|
-| `MEMO_HOST` | SSH host of the server, e.g. `root@memo.example.com` |
-| `MEMO_REMOTE_DIR` | checkout on the server (default `memo`, i.e. `~/memo`) |
-| `MEMO_DOMAIN` | public domain, for `setup.sh` |
-| `MEMO_GITHUB_CLIENT_ID`, `MEMO_GITHUB_CLIENT_SECRET` | GitHub OAuth app, for `setup.sh` (sent over stdin) |
-| `MEMO_PLATFORM` | image platform for `update.sh` (default `linux/amd64`) |
-
-- `scripts/setup.sh`: first-time setup. Installs Docker, clones this repo
-  (if the server can't read it, it prints a deploy key to add and exits),
-  writes `.env` (domain and GitHub OAuth app), then runs `update.sh`.
-- `scripts/update.sh`: builds the image locally, copies it over, `git pull`s
-  and restarts. The server never compiles anything.
-- `scripts/add-user.sh <github-login>`: lets a GitHub account sign in.
+`hostname` and `port` set `listen`, and `staticDir` defaults to the PWA
+package.
 
 ## API
 

@@ -7,3 +7,6 @@ node_modules
 .DS_Store
 *.sqlite3*
 .env
+result
+result-*
+/backend/memo.toml
