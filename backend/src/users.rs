@@ -1,6 +1,6 @@
-//! Who can sign in, from the configuration: `[users.<username>] github =
-//! "<login>"`. Applied at every start, so the configuration is the whole
-//! list.
+//! Who can sign in, from the configuration: `[users.<username>]
+//! githubUsername = "<login>"`. Applied at every start, so the configuration
+//! is the whole list.
 //!
 //! - A listed user who doesn't exist yet is created.
 //! - A user whose GitHub login changed is tied to the new one at its next
@@ -18,35 +18,13 @@ use serde::Deserialize;
 use sqlx::SqlitePool;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct UserConfig {
-    /// GitHub login this user signs in with.
-    pub github: String,
+    /// GitHub username (login) this user signs in with.
+    pub github_username: String,
 }
 
 pub type Users = BTreeMap<String, UserConfig>;
-
-/// `MEMO_USERS`: comma-separated `username=github-login`, or just
-/// `github-login` for a user named after it.
-pub fn parse_list(list: &str) -> anyhow::Result<Users> {
-    let mut users = Users::new();
-    for entry in list.split(',').map(str::trim).filter(|e| !e.is_empty()) {
-        let (username, login) = entry.split_once('=').unwrap_or((entry, entry));
-        let (username, login) = (username.trim(), login.trim());
-        anyhow::ensure!(
-            users
-                .insert(
-                    username.to_owned(),
-                    UserConfig {
-                        github: login.to_owned()
-                    }
-                )
-                .is_none(),
-            "user `{username}` is listed twice"
-        );
-    }
-    Ok(users)
-}
 
 /// GitHub logins: alphanumerics and single hyphens, at most 39 characters.
 fn check_github_login(login: &str) -> anyhow::Result<()> {
@@ -62,11 +40,11 @@ fn check(users: &Users) -> anyhow::Result<()> {
     let mut logins = HashSet::new();
     for (username, user) in users {
         anyhow::ensure!(!username.trim().is_empty(), "a user has an empty name");
-        check_github_login(&user.github)?;
+        check_github_login(&user.github_username)?;
         anyhow::ensure!(
-            logins.insert(user.github.to_ascii_lowercase()),
+            logins.insert(user.github_username.to_ascii_lowercase()),
             "GitHub login `{}` is given to two users",
-            user.github
+            user.github_username
         );
     }
     Ok(())
@@ -87,7 +65,7 @@ pub async fn apply(db: &SqlitePool, users: &Users) -> anyhow::Result<()> {
     // Unlink first, so that a login can move from one user to another
     // without tripping the unique index.
     for (id, username, login) in &existing {
-        let wanted = users.get(username).map(|u| &u.github);
+        let wanted = users.get(username).map(|u| &u.github_username);
         let same = match (login, wanted) {
             (Some(login), Some(wanted)) => login.eq_ignore_ascii_case(wanted),
             _ => false,
@@ -114,7 +92,7 @@ pub async fn apply(db: &SqlitePool, users: &Users) -> anyhow::Result<()> {
             name == username
                 && login
                     .as_ref()
-                    .is_some_and(|l| l.eq_ignore_ascii_case(&user.github))
+                    .is_some_and(|l| l.eq_ignore_ascii_case(&user.github_username))
         });
         if linked {
             continue;
@@ -122,20 +100,23 @@ pub async fn apply(db: &SqlitePool, users: &Users) -> anyhow::Result<()> {
         let exists = existing.iter().any(|(_, name, _)| name == username);
         if exists {
             sqlx::query("UPDATE users SET github_login = ? WHERE username = ?")
-                .bind(&user.github)
+                .bind(&user.github_username)
                 .bind(username)
                 .execute(&mut *tx)
                 .await?;
-            tracing::info!("{username} now signs in as GitHub user {}", user.github);
+            tracing::info!(
+                "{username} now signs in as GitHub user {}",
+                user.github_username
+            );
         } else {
             sqlx::query("INSERT INTO users (username, github_login) VALUES (?, ?)")
                 .bind(username)
-                .bind(&user.github)
+                .bind(&user.github_username)
                 .execute(&mut *tx)
                 .await?;
             tracing::info!(
                 "created {username}, who signs in as GitHub user {}",
-                user.github
+                user.github_username
             );
         }
     }
@@ -153,8 +134,19 @@ mod tests {
         pool
     }
 
+    /// `"simon=slietar,alice"`: `alice` signs in as GitHub user `alice`.
     fn users(list: &str) -> Users {
-        parse_list(list).unwrap()
+        list.split(',')
+            .map(|entry| {
+                let (name, login) = entry.split_once('=').unwrap_or((entry, entry));
+                (
+                    name.to_owned(),
+                    UserConfig {
+                        github_username: login.to_owned(),
+                    },
+                )
+            })
+            .collect()
     }
 
     async fn rows(db: &SqlitePool) -> Vec<(String, Option<String>, Option<i64>)> {
@@ -188,15 +180,6 @@ mod tests {
             .execute(db)
             .await
             .unwrap();
-    }
-
-    #[test]
-    fn parses_the_env_list() {
-        let parsed = users(" simon=slietar, alice ,");
-        assert_eq!(parsed["simon"].github, "slietar");
-        assert_eq!(parsed["alice"].github, "alice");
-        assert!(parse_list("a,a=b").is_err());
-        assert!(parse_list("").unwrap().is_empty());
     }
 
     #[test]

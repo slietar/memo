@@ -82,12 +82,13 @@
                 github.clientId = "Iv23...";
                 github.clientSecret.file = "/run/credentials/memo.service/github-client-secret";
                 github.appSlug = "my-memo";
-                users.simon.github = "slietar";
+                users.simon.githubUsername = "slietar";
               }
             '';
             description = ''
               Configuration, written to a TOML file in the world-readable Nix store.
-              Read secrets from files instead (e.g. `github.clientSecret.file = "...";`).
+              Read secrets from files instead (`github.clientSecret.file = "...";`
+              rather than `github.clientSecret.value = "...";`).
               `users` lists everyone who can sign in.
             '';
           };
@@ -108,6 +109,10 @@
         config = lib.mkIf cfg.enable {
           services.memo.config = {
             dataDir = "/var/lib/memo";
+            listen =
+              if lib.hasInfix ":" cfg.hostname
+              then "[${cfg.hostname}]:${toString cfg.port}"
+              else "${cfg.hostname}:${toString cfg.port}";
             staticDir = lib.mkDefault packages.web;
           };
 
@@ -121,11 +126,6 @@
               ExecStart = utils.escapeSystemdExecArgs [
                 (lib.getExe cfg.package)
                 "--config" (configFormat.generate "memo.toml" cfg.config)
-                "--listen" (
-                  if lib.hasInfix ":" cfg.hostname
-                  then "[${cfg.hostname}]:${toString cfg.port}"
-                  else "${cfg.hostname}:${toString cfg.port}"
-                )
               ];
               DynamicUser = true;
               StateDirectory = "memo";

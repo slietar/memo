@@ -1,8 +1,0 @@
-**/node_modules
-**/target
-**/dist
-**/dev-dist
-**/data
-.git
-examples
-*.sqlite3*

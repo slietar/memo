@@ -13,7 +13,6 @@ mod stats;
 mod sync;
 mod users;
 
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -33,51 +32,9 @@ use crate::state::AppState;
     about = "Memo: spaced repetition over Markdown in Git"
 )]
 struct Cli {
-    /// TOML configuration file. Flags and environment variables override it.
-    #[arg(long, env = "MEMO_CONFIG")]
-    config: Option<PathBuf>,
-
-    /// Where the SQLite database and repo mirrors live [default: ./data].
-    #[arg(long, env = "MEMO_DATA_DIR")]
-    data_dir: Option<PathBuf>,
-
-    /// [default: 127.0.0.1:3000]
-    #[arg(long, env = "MEMO_LISTEN")]
-    listen: Option<SocketAddr>,
-
-    /// Built frontend to serve at `/` (e.g. ../frontend/dist).
-    #[arg(long, env = "MEMO_STATIC_DIR")]
-    static_dir: Option<PathBuf>,
-
-    /// Minutes between automatic syncs of every repo; 0 disables
-    /// [default: 30].
-    #[arg(long, env = "MEMO_SYNC_INTERVAL_MINUTES")]
-    sync_interval_minutes: Option<u64>,
-
-    /// Contact sent to push services with every notification (VAPID `sub`):
-    /// a `mailto:` or `https:` URL. Apple rejects placeholder domains
-    /// [default: https://github.com/slietar/memo].
-    #[arg(long, env = "MEMO_VAPID_SUBJECT")]
-    vapid_subject: Option<String>,
-
-    /// Client ID of the GitHub OAuth app used to sign in.
-    #[arg(long, env = "MEMO_GITHUB_CLIENT_ID")]
-    github_client_id: Option<String>,
-
-    /// Client secret of the GitHub OAuth app.
-    #[arg(long, env = "MEMO_GITHUB_CLIENT_SECRET", hide_env_values = true)]
-    github_client_secret: Option<String>,
-
-    /// For a GitHub App: its URL name (github.com/apps/<slug>), to link users
-    /// to the page where they choose which repos it can read.
-    #[arg(long, env = "MEMO_GITHUB_APP_SLUG")]
-    github_app_slug: Option<String>,
-
-    /// Everyone who can sign in, replacing `users` of the config:
-    /// comma-separated `username=github-login`, or `github-login` for a user
-    /// named after it. Users left out are signed out; their data is kept.
-    #[arg(long, env = "MEMO_USERS")]
-    users: Option<String>,
+    /// TOML configuration file (see config.rs for its keys).
+    #[arg(long)]
+    config: PathBuf,
 }
 
 #[tokio::main]
@@ -90,57 +47,31 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let cli = Cli::parse();
-    let config = match &cli.config {
-        Some(path) => Config::load(path)?,
-        None => Config::default(),
-    };
-    // compose.yaml passes unset variables as empty strings.
-    let non_empty = |v: Option<String>| v.filter(|v| !v.trim().is_empty());
-
-    let data_dir = cli
-        .data_dir
-        .or(config.data_dir)
-        .unwrap_or_else(|| "./data".into());
-    let listen = cli
-        .listen
-        .or(config.listen)
-        .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 3000)));
-    let static_dir = cli.static_dir.or(config.static_dir);
-    let sync_interval_minutes = cli
-        .sync_interval_minutes
-        .or(config.sync_interval_minutes)
-        .unwrap_or(30);
-    let vapid_subject = cli
-        .vapid_subject
-        .or(config.vapid_subject)
-        .unwrap_or_else(|| "https://github.com/slietar/memo".into());
-    let users = match non_empty(cli.users) {
-        Some(list) => users::parse_list(&list).context("MEMO_USERS")?,
-        None => config.users.unwrap_or_default(),
-    };
+    let Config {
+        data_dir,
+        listen,
+        static_dir,
+        sync_interval_minutes,
+        vapid_subject,
+        github,
+        users,
+    } = Config::load(&cli.config)?;
 
     std::fs::create_dir_all(&data_dir)
         .with_context(|| format!("creating {}", data_dir.display()))?;
     let db = open_db(&data_dir).await?;
     users::apply(&db, &users).await?;
     let push = push::Push::load(&db, vapid_subject).await?;
-    let github = match (
-        non_empty(cli.github_client_id).or(config.github.client_id),
-        non_empty(cli.github_client_secret)
-            .or(config.github.client_secret.map(config::Secret::expose)),
-    ) {
-        (Some(id), Some(secret)) => Some(github::GitHubOAuth::new(
-            id,
-            secret,
-            non_empty(cli.github_app_slug).or(config.github.app_slug),
+    let github = match github {
+        Some(gh) => Some(github::GitHubOAuth::new(
+            gh.client_id,
+            gh.client_secret.expose(),
+            gh.app_slug,
         )?),
-        (None, None) => {
-            tracing::warn!("no GitHub client ID and secret: nobody can sign in");
+        None => {
+            tracing::warn!("no `github` app configured: nobody can sign in");
             None
         }
-        _ => anyhow::bail!(
-            "set both the GitHub client ID and secret (MEMO_GITHUB_CLIENT_ID and MEMO_GITHUB_CLIENT_SECRET, or github.clientId and github.clientSecret)"
-        ),
     };
     let state = AppState::new(db, data_dir.clone(), push, github);
 
