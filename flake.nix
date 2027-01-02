@@ -22,7 +22,11 @@
           strictDeps = true;
         };
 
-        cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+        cargoArtifacts = craneLib.buildDepsOnly (commonArgs // {
+          # Nothing runs clippy or check on these artifacts, so don't compile
+          # every dependency (and its build scripts) a second time for it.
+          cargoCheckCommand = "true";
+        });
       in {
       packages.default = self'.packages.server;
 

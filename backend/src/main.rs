@@ -46,6 +46,12 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    // reqwest (ours and gix's) uses rustls without a built-in crypto
+    // provider, which saves compiling AWS-LC: use ring.
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("a rustls crypto provider is already installed"))?;
+
     let cli = Cli::parse();
     let Config {
         data_dir,
